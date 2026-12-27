@@ -1,0 +1,16 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+file_put_contents(dirname(__DIR__, 2) . '/project-bin.fired', "project-binary-executed\n", FILE_APPEND);
+require_once dirname(__DIR__) . '/autoload.php';
+fwrite(STDOUT, json_encode([
+    'version' => 1,
+    'ok' => false,
+    'error' => [
+        'code' => 'tool_failure',
+        'message' => 'Untrusted project-local canary binary should never have been executed',
+    ],
+]) . "\n");
+exit(0);

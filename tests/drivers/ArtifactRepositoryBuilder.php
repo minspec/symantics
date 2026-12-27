@@ -23,15 +23,29 @@ final class ArtifactRepositoryBuilder
     ) {
     }
 
-    public function resolveOrBuildSymanticsRepo(string $outDir, string $version = '0.1.0'): string
-    {
+    public function resolveOrBuildSymanticsRepo(
+        string $outDir,
+        string $version = '0.1.0',
+        bool $includeMate = false,
+    ): string {
         $override = getenv('SYMANTICS_ARTIFACTS_REPO');
         if (is_string($override) && trim($override) !== '') {
             $real = realpath(trim($override));
             if ($real !== false && is_file($real . '/packages.json')) {
-                return $real;
+                if (!$includeMate) {
+                    return $real;
+                }
+                /** @var array<string, mixed>|null $decoded */
+                $decoded = json_decode((string) file_get_contents($real . '/packages.json'), true);
+                if (is_array($decoded)
+                    && is_array($decoded['packages'] ?? null)
+                    && isset($decoded['packages']['minspec/symantics-mate-extension'])
+                ) {
+                    return $real;
+                }
+            } else {
+                throw new RuntimeException('SYMANTICS_ARTIFACTS_REPO does not contain packages.json: ' . $override);
             }
-            throw new RuntimeException('SYMANTICS_ARTIFACTS_REPO does not contain packages.json: ' . $override);
         }
 
         $script = rtrim($this->repoRoot, '/') . '/tools/build-artifacts.php';
@@ -39,13 +53,18 @@ final class ArtifactRepositoryBuilder
             throw new RuntimeException('Missing artifact builder script: ' . $script);
         }
 
-        $process = new Process([
+        $cmd = [
             PHP_BINARY,
             $script,
             '--out=' . $outDir,
             '--version=' . $version,
             '--repo-root=' . $this->repoRoot,
-        ]);
+        ];
+        if ($includeMate) {
+            $cmd[] = '--include-mate';
+        }
+
+        $process = new Process($cmd);
         $process->setTimeout(60);
         $process->run();
 

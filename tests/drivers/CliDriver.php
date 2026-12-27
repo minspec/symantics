@@ -48,11 +48,20 @@ final class CliDriver
     }
 
     /**
+     * @param array<string, string>|null $buffers
+     * @param array<string, mixed> $extraPayload
      * @return array{exitCode: int, stdout: string, stderr: string, json: array<string, mixed>}
      */
-    public function discover(string $workspaceDir, ?string $app = null, ?string $env = null): array
-    {
-        $args = ['discover', '--project-root=.', '--format=json'];
+    public function discover(
+        string $workspaceDir,
+        ?string $app = null,
+        ?string $env = null,
+        ?array $buffers = null,
+        ?string $binaryOverride = null,
+        array $extraPayload = [],
+    ): array {
+        $projectRootArg = $binaryOverride !== null ? $workspaceDir : '.';
+        $args = ['discover', '--project-root=' . $projectRootArg, '--format=json'];
         if ($app !== null) {
             $args[] = '--app=' . $app;
         }
@@ -60,10 +69,22 @@ final class CliDriver
             $args[] = '--env=' . $env;
         }
 
-        return $this->runJson($workspaceDir, $args);
+        $stdin = null;
+        if ($buffers !== null || $extraPayload !== []) {
+            $payload = $extraPayload;
+            if ($buffers !== null) {
+                $payload['buffers'] = $buffers === [] ? new \stdClass() : $buffers;
+            }
+            $args[] = '--stdin-json';
+            $stdin = json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        }
+
+        return $this->runJson($workspaceDir, $args, $stdin, $binaryOverride);
     }
 
     /**
+     * @param array<string, string>|null $buffers
+     * @param array<string, mixed> $extraPayload
      * @return array{exitCode: int, stdout: string, stderr: string, json: array<string, mixed>}
      */
     public function resolveBySite(
@@ -72,10 +93,38 @@ final class CliDriver
         int $line,
         int $byte,
         ?string $expectedSnapshot = null,
+        ?array $buffers = null,
+        ?string $binaryOverride = null,
+        array $extraPayload = [],
     ): array {
+        $projectRootArg = $binaryOverride !== null ? $workspaceDir : '.';
+
+        if ($buffers !== null || $extraPayload !== []) {
+            $payload = array_merge([
+                'site' => [
+                    'file' => $file,
+                    'line' => $line,
+                    'byte' => $byte,
+                ],
+            ], $extraPayload);
+            if ($expectedSnapshot !== null) {
+                $payload['expected_snapshot'] = $expectedSnapshot;
+            }
+            if ($buffers !== null) {
+                $payload['buffers'] = $buffers === [] ? new \stdClass() : $buffers;
+            }
+
+            return $this->runJson(
+                $workspaceDir,
+                ['resolve', '--project-root=' . $projectRootArg, '--format=json', '--stdin-json'],
+                json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
+                $binaryOverride,
+            );
+        }
+
         $args = [
             'resolve',
-            '--project-root=.',
+            '--project-root=' . $projectRootArg,
             '--file=' . $file,
             '--line=' . $line,
             '--byte=' . $byte,
@@ -85,10 +134,12 @@ final class CliDriver
             $args[] = '--expected-snapshot=' . $expectedSnapshot;
         }
 
-        return $this->runJson($workspaceDir, $args);
+        return $this->runJson($workspaceDir, $args, null, $binaryOverride);
     }
 
     /**
+     * @param array<string, string>|null $buffers
+     * @param array<string, mixed> $extraPayload
      * @return array{exitCode: int, stdout: string, stderr: string, json: array<string, mixed>}
      */
     public function resolveByKey(
@@ -96,21 +147,29 @@ final class CliDriver
         string $domain,
         string $value,
         ?string $expectedSnapshot = null,
+        ?array $buffers = null,
+        ?string $binaryOverride = null,
+        array $extraPayload = [],
     ): array {
-        $payload = [
+        $projectRootArg = $binaryOverride !== null ? $workspaceDir : '.';
+        $payload = array_merge([
             'key' => [
                 'domain' => $domain,
                 'value' => $value,
             ],
-        ];
+        ], $extraPayload);
         if ($expectedSnapshot !== null) {
             $payload['expected_snapshot'] = $expectedSnapshot;
+        }
+        if ($buffers !== null) {
+            $payload['buffers'] = $buffers === [] ? new \stdClass() : $buffers;
         }
 
         return $this->runJson(
             $workspaceDir,
-            ['resolve', '--project-root=.', '--format=json', '--stdin-json'],
+            ['resolve', '--project-root=' . $projectRootArg, '--format=json', '--stdin-json'],
             json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
+            $binaryOverride,
         );
     }
 
@@ -144,10 +203,21 @@ final class CliDriver
      * @param list<string> $args
      * @return array{exitCode: int, stdout: string, stderr: string, json: array<string, mixed>}
      */
-    private function runJson(string $workspaceDir, array $args, ?string $stdin = null): array
-    {
-        $bin = $this->assertInstalledBinary($workspaceDir);
-        $process = new Process(array_merge([PHP_BINARY, $bin], $args), $workspaceDir);
+    private function runJson(
+        string $workspaceDir,
+        array $args,
+        ?string $stdin = null,
+        ?string $binaryOverride = null,
+    ): array {
+        if ($binaryOverride !== null) {
+            $bin = $this->assertHostBinaryIsolated($binaryOverride, $workspaceDir);
+            $cwd = dirname($bin);
+        } else {
+            $bin = $this->assertInstalledBinary($workspaceDir);
+            $cwd = $workspaceDir;
+        }
+
+        $process = new Process(array_merge([PHP_BINARY, $bin], $args), $cwd);
         if ($stdin !== null) {
             $process->setInput($stdin);
         }
@@ -191,5 +261,27 @@ final class CliDriver
             'stderr' => $stderr,
             'json' => $decoded,
         ];
+    }
+
+    private function assertHostBinaryIsolated(string $binaryPath, string $workspaceDir): string
+    {
+        if (!is_file($binaryPath)) {
+            throw new RuntimeException('Host isolated symantics binary not found: ' . $binaryPath);
+        }
+        $realBin = realpath($binaryPath);
+        $realWs = realpath($workspaceDir);
+        $realRepoPackages = realpath(rtrim($this->repoRoot, '/') . '/packages');
+
+        if ($realBin === false || $realWs === false) {
+            throw new RuntimeException('Unable to resolve host binary or workspace path.');
+        }
+        if (str_starts_with($realBin, $realWs . '/')) {
+            throw new RuntimeException('Host binary must live completely outside target workspace: ' . $realBin);
+        }
+        if ($realRepoPackages !== false && str_starts_with($realBin, $realRepoPackages . '/')) {
+            throw new RuntimeException('Host binary points directly to monorepo packages/: ' . $realBin);
+        }
+
+        return $binaryPath;
     }
 }

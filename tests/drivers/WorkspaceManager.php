@@ -74,6 +74,88 @@ final class WorkspaceManager
     }
 
     /**
+     * Installs minspec/symantics-analysis into an isolated host tool directory
+     * completely outside any analyzed workspace and returns the host binary path.
+     */
+    public function createHostIsolatedAnalyzer(string $symanticsRepoDir): string
+    {
+        $hostDir = $this->createTempDir('symantics-host-bin-');
+        $composer = [
+            'name' => 'host/symantics-isolated-tool',
+            'type' => 'project',
+            'license' => 'MIT',
+            'minimum-stability' => 'stable',
+            'prefer-stable' => true,
+            'repositories' => [
+                ['type' => 'composer', 'url' => 'file://' . $symanticsRepoDir],
+            ],
+            'require' => [
+                'php' => '>=8.4',
+                'minspec/symantics-analysis' => '^0.1',
+            ],
+        ];
+
+        file_put_contents(
+            $hostDir . '/composer.json',
+            json_encode($composer, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n",
+        );
+
+        $this->runComposer($hostDir, ['update', '--no-interaction', '--no-progress', '--prefer-dist']);
+
+        $bin = $hostDir . '/vendor/bin/symantics';
+        if (!is_file($bin)) {
+            throw new RuntimeException('Host isolated analyzer install did not create vendor/bin/symantics in ' . $hostDir);
+        }
+
+        return $bin;
+    }
+
+    /**
+     * Computes sorted SHA-256 digests for every regular file under the selected
+     * workspace-relative files/directories.
+     *
+     * @param list<string> $relativePaths
+     * @return array<string, string>
+     */
+    public function hashFilesInPaths(string $workspaceDir, array $relativePaths): array
+    {
+        $realRoot = realpath($workspaceDir);
+        if ($realRoot === false) {
+            throw new RuntimeException('Invalid workspace dir for hashing: ' . $workspaceDir);
+        }
+
+        $hashes = [];
+        foreach ($relativePaths as $relPath) {
+            $clean = ltrim(str_replace('\\', '/', $relPath), '/');
+            $target = $realRoot . '/' . $clean;
+            if (is_file($target)) {
+                $hashes[$clean] = $this->sha256File($target);
+                continue;
+            }
+            if (!is_dir($target)) {
+                continue;
+            }
+
+            $it = new RecursiveIteratorIterator(
+                new RecursiveDirectoryIterator($target, FilesystemIterator::SKIP_DOTS),
+                RecursiveIteratorIterator::LEAVES_ONLY,
+            );
+            foreach ($it as $item) {
+                /** @var SplFileInfo $item */
+                if (!$item->isFile()) {
+                    continue;
+                }
+                $rel = ltrim(str_replace('\\', '/', substr($item->getPathname(), strlen($realRoot))), '/');
+                $hashes[$rel] = $this->sha256File($item->getPathname());
+            }
+        }
+
+        ksort($hashes, SORT_STRING);
+
+        return $hashes;
+    }
+
+    /**
      * @param list<string> $args
      */
     public function runComposer(string $cwd, array $args, int $timeout = 180): Process

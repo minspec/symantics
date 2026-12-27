@@ -13,7 +13,19 @@ use RuntimeException;
 final class SourceSiteLocator
 {
     /**
-     * @return array{file: string, line: int, bytes: array{0: int, 1: int}, cursorByte: int, slice: string}
+     * @return array{
+     *     file: string,
+     *     line: int,
+     *     bytes: array{0: int, 1: int},
+     *     cursorByte: int,
+     *     slice: string,
+     *     lspLine: int,
+     *     utf16Start: int,
+     *     utf16End: int,
+     *     utf16Cursor: int,
+     *     utf8ColStart: int,
+     *     utf8ColEnd: int
+     * }
      */
     public function locateLiteral(
         string $workspaceDir,
@@ -74,7 +86,8 @@ final class SourceSiteLocator
 
         $startByte = $searchStart + $relPos;
         $endByte = $startByte + strlen($literalWithQuotes);
-        $line = substr_count(substr($content, 0, $startByte), "\n") + 1;
+        $prefixToStart = substr($content, 0, $startByte);
+        $line = substr_count($prefixToStart, "\n") + 1;
         $slice = substr($content, $startByte, $endByte - $startByte);
 
         if ($slice !== $literalWithQuotes) {
@@ -86,12 +99,60 @@ final class SourceSiteLocator
             ));
         }
 
+        $lastNewline = strrpos($prefixToStart, "\n");
+        $lineStartByte = $lastNewline === false ? 0 : $lastNewline + 1;
+        $linePrefixToStart = substr($content, $lineStartByte, $startByte - $lineStartByte);
+        $linePrefixToEnd = substr($content, $lineStartByte, $endByte - $lineStartByte);
+
+        $utf16Start = self::utf16CodeUnitLength($linePrefixToStart);
+        $utf16End = self::utf16CodeUnitLength($linePrefixToEnd);
+
         return [
             'file' => ltrim(str_replace('\\', '/', $relativePath), '/'),
             'line' => $line,
             'bytes' => [$startByte, $endByte],
             'cursorByte' => $startByte + 1,
             'slice' => $slice,
+            'lspLine' => $line - 1,
+            'utf16Start' => $utf16Start,
+            'utf16End' => $utf16End,
+            'utf16Cursor' => $utf16Start + 1,
+            'utf8ColStart' => strlen($linePrefixToStart),
+            'utf8ColEnd' => strlen($linePrefixToEnd),
         ];
+    }
+
+    /**
+     * Independently counts UTF-16 code units in a UTF-8 string without relying on
+     * any production PositionConverter implementation.
+     * Non-BMP characters (4-byte UTF-8 sequences) occupy 2 UTF-16 code units (surrogate pair).
+     */
+    public static function utf16CodeUnitLength(string $utf8): int
+    {
+        $units = 0;
+        $len = strlen($utf8);
+        $i = 0;
+
+        while ($i < $len) {
+            $byte = ord($utf8[$i]);
+            if ($byte < 0x80) {
+                $units += 1;
+                $i += 1;
+            } elseif (($byte & 0xE0) === 0xC0) {
+                $units += 1;
+                $i += 2;
+            } elseif (($byte & 0xF0) === 0xE0) {
+                $units += 1;
+                $i += 3;
+            } elseif (($byte & 0xF8) === 0xF0) {
+                $units += 2;
+                $i += 4;
+            } else {
+                $units += 1;
+                $i += 1;
+            }
+        }
+
+        return $units;
     }
 }

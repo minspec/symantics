@@ -19,7 +19,10 @@ use Minspec\Symantics\Drivers\ArtifactRepositoryBuilder;
 use Minspec\Symantics\Drivers\AssertionFailure;
 use Minspec\Symantics\Drivers\CliDriver;
 use Minspec\Symantics\Drivers\ContractSchemaValidator;
+use Minspec\Symantics\Drivers\LspDriver;
+use Minspec\Symantics\Drivers\MateDriver;
 use Minspec\Symantics\Drivers\ReceiptRecorder;
+use Minspec\Symantics\Drivers\SerenaDriver;
 use Minspec\Symantics\Drivers\SourceSiteLocator;
 use Minspec\Symantics\Drivers\SymfonyAppProbe;
 use Minspec\Symantics\Drivers\WorkspaceManager;
@@ -34,6 +37,9 @@ final class ExperienceContext implements Context
     private ArtifactRepositoryBuilder $artifacts;
     private SymfonyAppProbe $appProbe;
     private CliDriver $cli;
+    private LspDriver $lsp;
+    private SerenaDriver $serena;
+    private MateDriver $mate;
     private SourceSiteLocator $siteLocator;
     private ContractSchemaValidator $schemaValidator;
     private ReceiptRecorder $receipt;
@@ -43,9 +49,12 @@ final class ExperienceContext implements Context
 
     // Shared per-scenario state
     private ?string $workspaceDir = null;
+    private ?string $secondWorkspaceDir = null;
     private ?string $prodCheckoutDir = null;
     private ?string $symanticsRepoDir = null;
+    private ?string $symanticsMateRepoDir = null;
     private ?string $fixturePkgRepoDir = null;
+    private ?string $hostAnalyzerBinary = null;
 
     /** @var array<string, mixed> */
     private array $baseline = [];
@@ -55,10 +64,12 @@ final class ExperienceContext implements Context
     private ?array $lastResolve = null;
     /** @var array<string, array<string, mixed>> */
     private array $namedResolves = [];
-    /** @var array<string, array{file: string, line: int, bytes: array{0: int, 1: int}, cursorByte: int, slice: string}> */
+    /** @var array<string, array<string, mixed>> */
     private array $recordedSites = [];
     /** @var list<string> */
     private array $observedSnapshots = [];
+    /** @var array<string, mixed> */
+    private array $driverState = [];
 
     public function __construct()
     {
@@ -71,6 +82,9 @@ final class ExperienceContext implements Context
         $this->artifacts = new ArtifactRepositoryBuilder($this->repoRoot);
         $this->appProbe = new SymfonyAppProbe($this->workspaces);
         $this->cli = new CliDriver($this->repoRoot);
+        $this->lsp = new LspDriver($this->repoRoot);
+        $this->serena = new SerenaDriver($this->repoRoot);
+        $this->mate = new MateDriver($this->workspaces, $this->artifacts);
         $this->siteLocator = new SourceSiteLocator();
         $this->schemaValidator = new ContractSchemaValidator($this->repoRoot);
         $this->receipt = new ReceiptRecorder($this->repoRoot);
@@ -106,15 +120,19 @@ final class ExperienceContext implements Context
         $this->driver = $driver !== '' ? $driver : 'unknown';
 
         $this->workspaceDir = null;
+        $this->secondWorkspaceDir = null;
         $this->prodCheckoutDir = null;
         $this->symanticsRepoDir = null;
+        $this->symanticsMateRepoDir = null;
         $this->fixturePkgRepoDir = null;
+        $this->hostAnalyzerBinary = null;
         $this->baseline = [];
         $this->lastDiscover = null;
         $this->lastResolve = null;
         $this->namedResolves = [];
         $this->recordedSites = [];
         $this->observedSnapshots = [];
+        $this->driverState = [];
 
         $this->receipt->start($this->scenarioId, $this->driver);
     }
@@ -140,6 +158,12 @@ final class ExperienceContext implements Context
         try {
             $this->receipt->flush($scope->getTestResult()->isPassed());
         } finally {
+            try {
+                $this->lsp->shutdownAndExit();
+            } catch (\Throwable) {
+                $this->lsp->close();
+            }
+            $this->serena->close();
             $this->workspaces->cleanup();
         }
     }
@@ -740,18 +764,142 @@ PHP . "\n");
             "#[AsIcon('checkout')]",
         );
 
-        // Positive control: installed CLI discover transport works and returns valid envelope.
-        $discoverCall = $this->cli->discover($ws);
-        if ($discoverCall['exitCode'] !== 0) {
-            $this->receipt->recordPositiveControl('cli_discover_transport', false, $discoverCall);
-            throw new AssertionFailure('SYM-03.positive_control_discover', 0, $discoverCall['exitCode'], 'CLI discover transport failed');
+        if ($this->driver === 'cli') {
+            $discoverCall = $this->cli->discover($ws);
+            if ($discoverCall['exitCode'] !== 0) {
+                $this->receipt->recordPositiveControl('cli_discover_transport', false, $discoverCall);
+                throw new AssertionFailure('SYM-03.positive_control_discover', 0, $discoverCall['exitCode'], 'CLI discover transport failed');
+            }
+            $this->schemaValidator->assertDiscoverEnvelope($discoverCall['json'], 'SYM-03.discover_envelope_schema');
+            $this->lastDiscover = $discoverCall['json'];
+            $this->receipt->recordPositiveControl('cli_discover_transport', true, [
+                'exitCode' => $discoverCall['exitCode'],
+                'snapshot' => $discoverCall['json']['snapshot'],
+            ]);
+
+            return;
         }
-        $this->schemaValidator->assertDiscoverEnvelope($discoverCall['json'], 'SYM-03.discover_envelope_schema');
-        $this->lastDiscover = $discoverCall['json'];
-        $this->receipt->recordPositiveControl('cli_discover_transport', true, [
-            'exitCode' => $discoverCall['exitCode'],
-            'snapshot' => $discoverCall['json']['snapshot'],
-        ]);
+
+        if ($this->driver === 'lsp') {
+            $this->lsp->start($ws);
+            $init = $this->lsp->initialize($ws, ['utf-16']);
+            $this->lsp->initialized();
+
+            $caps = is_array($init['capabilities'] ?? null) ? $init['capabilities'] : [];
+            $hasNav = !empty($caps['definitionProvider']) && !empty($caps['referencesProvider']);
+            $this->receipt->recordPositiveControl('lsp_initialize_handshake', $hasNav, [
+                'serverInfo' => $init['serverInfo'] ?? null,
+                'positionEncoding' => $caps['positionEncoding'] ?? null,
+                'pid' => $this->lsp->getPid(),
+            ]);
+            if (!$hasNav) {
+                throw new AssertionFailure(
+                    'SYM-03.lsp_initialize_capabilities',
+                    ['definitionProvider' => true, 'referencesProvider' => true],
+                    $caps,
+                    'LSP server must advertise definitionProvider and referencesProvider on initialize',
+                );
+            }
+
+            foreach (['src/Panel/CheckoutPanel.php', 'src/Icon/CheckoutIcon.php'] as $rel) {
+                $abs = $ws . '/' . $rel;
+                $this->lsp->didOpen(LspDriver::pathToUri($abs), (string) file_get_contents($abs), 1);
+            }
+
+            return;
+        }
+
+        if ($this->driver === 'serena') {
+            $hostBin = $this->ensureHostIsolatedAnalyzer();
+            $this->serena->start($hostBin);
+            $init = $this->serena->initialize();
+            $toolNames = $this->serena->listToolNames();
+            $hasNative = in_array('find_file', $toolNames, true) && in_array('list_dir', $toolNames, true);
+            $this->driverState['serena_tools'] = $toolNames;
+            $this->driverState['serena_pid'] = $this->serena->getPid();
+            $this->receipt->recordPositiveControl('serena_mcp_native_tools', $hasNative, [
+                'serverInfo' => $init['serverInfo'] ?? null,
+                'native_present' => array_values(array_intersect($toolNames, ['find_file', 'list_dir', 'read_file'])),
+                'tool_count' => count($toolNames),
+            ]);
+            if (!$hasNative) {
+                throw new AssertionFailure(
+                    'SYM-03.serena_native_tools_preserved',
+                    ['includes' => ['find_file', 'list_dir']],
+                    $toolNames,
+                    'Unmodified Serena MCP server must keep native tools (find_file, list_dir) exposed',
+                );
+            }
+
+            return;
+        }
+
+        if ($this->driver === 'mate') {
+            $wsComposerSha = $this->workspaces->sha256File($ws . '/composer.json');
+            $hadAgentsBefore = file_exists($ws . '/AGENTS.md');
+            $hadClaudeBefore = file_exists($ws . '/CLAUDE.md');
+            $hadMateDirBefore = file_exists($ws . '/mate');
+
+            $mateRepo = $this->ensureSymanticsMateArtifactsRepo();
+            $hostBin = $this->ensureHostIsolatedAnalyzer();
+            $clientDir = $this->mate->createClient($mateRepo, $hostBin);
+
+            $initRes = $this->mate->init();
+            $discoverRes = $this->mate->discoverExtensions();
+            $debugRes = $this->mate->debugExtensions();
+            $toolsRes = $this->mate->listTools();
+
+            $extLoaded = $initRes['exitCode'] === 0
+                && $discoverRes['exitCode'] === 0
+                && $debugRes['exitCode'] === 0
+                && $toolsRes['exitCode'] === 0
+                && str_contains($debugRes['stdout'], 'minspec/symantics-mate-extension')
+                && str_contains($toolsRes['stdout'], 'symantics-discover')
+                && str_contains($toolsRes['stdout'], 'symantics-resolve');
+
+            $isolatedOk = is_file($clientDir . '/mate/extensions.php')
+                && str_contains((string) file_get_contents($clientDir . '/mate/extensions.php'), 'minspec/symantics-mate-extension')
+                && $this->workspaces->sha256File($ws . '/composer.json') === $wsComposerSha
+                && file_exists($ws . '/AGENTS.md') === $hadAgentsBefore
+                && file_exists($ws . '/CLAUDE.md') === $hadClaudeBefore
+                && file_exists($ws . '/mate') === $hadMateDirBefore;
+
+            $this->receipt->recordPositiveControl('mate_extension_discovery_isolated', $extLoaded && $isolatedOk, [
+                'client_dir' => $clientDir,
+                'init_exit' => $initRes['exitCode'],
+                'discover_exit' => $discoverRes['exitCode'],
+                'debug_exit' => $debugRes['exitCode'],
+                'tools_list_exit' => $toolsRes['exitCode'],
+                'extension_loaded' => $extLoaded,
+                'client_isolated' => $isolatedOk,
+            ]);
+
+            if (!$extLoaded) {
+                throw new AssertionFailure(
+                    'SYM-03.mate_extension_discovered',
+                    ['init/discover/debug/tools:list' => 0, 'tools' => ['symantics-discover', 'symantics-resolve']],
+                    [
+                        'init' => $initRes,
+                        'discover' => $discoverRes,
+                        'debug' => $debugRes['stdout'],
+                        'tools' => $toolsRes['stdout'],
+                    ],
+                    'Real Mate init/discover/debug:extensions/tools:list must discover and expose minspec/symantics-mate-extension tools',
+                );
+            }
+            if (!$isolatedOk) {
+                throw new AssertionFailure(
+                    'SYM-03.mate_client_isolated',
+                    'mate/ and AGENTS.md edits confined strictly to disposable Mate client',
+                    ['client_dir' => $clientDir, 'workspace_dir' => $ws],
+                    'Mate init/discover must stay isolated inside the disposable Mate client without modifying the target application',
+                );
+            }
+
+            return;
+        }
+
+        throw new RuntimeException(sprintf('Unsupported driver "%s" for SYM-03.', $this->driver));
     }
 
     #[Given('Opens references a panel and a route through two marked constructor parameters')]
@@ -785,44 +933,181 @@ PHP . "\n");
             "'checkout'",
             "panel: 'checkout'",
         );
+
+        if ($this->driver === 'lsp') {
+            $this->lsp->didOpen(LspDriver::pathToUri($controllerFile), $content, 1);
+        }
     }
 
     #[When('I ask for the declaration at the panel argument through the selected public driver')]
     public function whenAskForDeclarationAtPanelArgumentThroughSelectedDriver(): void
     {
-        if ($this->driver !== 'cli') {
-            throw new RuntimeException(sprintf('Driver "%s" is not wired in this slice (expected "cli").', $this->driver));
-        }
-
         $ws = $this->requireWorkspace();
         $site = $this->recordedSites['panel_reference'];
-        $snapshot = is_array($this->lastDiscover) ? (string) $this->lastDiscover['snapshot'] : null;
 
-        $call = $this->cli->resolveBySite($ws, $site['file'], $site['line'], $site['cursorByte'], $snapshot);
-        if ($call['exitCode'] !== 0) {
-            throw new AssertionFailure(
-                'SYM-03.resolve_exit_code',
-                0,
-                ['exitCode' => $call['exitCode'], 'json' => $call['json'], 'stderr' => $call['stderr']],
-                'CLI resolve at panel argument site returned non-zero exit code',
-            );
+        if ($this->driver === 'cli') {
+            $snapshot = is_array($this->lastDiscover) ? (string) $this->lastDiscover['snapshot'] : null;
+            $call = $this->cli->resolveBySite($ws, $site['file'], $site['line'], $site['cursorByte'], $snapshot);
+            if ($call['exitCode'] !== 0) {
+                throw new AssertionFailure(
+                    'SYM-03.resolve_exit_code',
+                    0,
+                    ['exitCode' => $call['exitCode'], 'json' => $call['json'], 'stderr' => $call['stderr']],
+                    'CLI resolve at panel argument site returned non-zero exit code',
+                );
+            }
+            $this->schemaValidator->assertResolveEnvelope($call['json'], 'SYM-03.resolve_contract_schema');
+            $this->lastResolve = $call['json'];
+
+            return;
         }
 
-        $this->schemaValidator->assertResolveEnvelope($call['json'], 'SYM-03.resolve_contract_schema');
-        $this->lastResolve = $call['json'];
+        if ($this->driver === 'lsp') {
+            $controllerUri = LspDriver::pathToUri($ws . '/' . $site['file']);
+            $this->driverState['lsp_definition'] = $this->lsp->definition(
+                $controllerUri,
+                (int) $site['lspLine'],
+                (int) $site['utf16Cursor'],
+            );
+
+            return;
+        }
+
+        if ($this->driver === 'serena') {
+            $discCall = $this->serena->discover($ws);
+            $this->driverState['serena_discover_call'] = $discCall;
+            $snapshot = '';
+            if (!$discCall['isError'] && is_array($discCall['json']) && ($discCall['json']['ok'] ?? false) === true) {
+                $this->lastDiscover = $discCall['json'];
+                $snapshot = (string) ($discCall['json']['snapshot'] ?? '');
+            }
+            $resolveCall = $this->serena->resolveBySite(
+                $ws,
+                (string) $site['file'],
+                (int) $site['line'],
+                (int) $site['cursorByte'],
+                $snapshot,
+            );
+            $this->driverState['serena_resolve_call'] = $resolveCall;
+            if (!$resolveCall['isError'] && is_array($resolveCall['json']) && ($resolveCall['json']['ok'] ?? false) === true) {
+                $this->lastResolve = $resolveCall['json'];
+            }
+
+            return;
+        }
+
+        if ($this->driver === 'mate') {
+            $discCall = $this->mate->symanticsDiscover($ws);
+            $this->driverState['mate_discover_call'] = $discCall;
+            $snapshot = '';
+            if ($discCall['exitCode'] === 0 && is_array($discCall['json']) && ($discCall['json']['ok'] ?? false) === true) {
+                $this->lastDiscover = $discCall['json'];
+                $snapshot = (string) ($discCall['json']['snapshot'] ?? '');
+            }
+            $resolveCall = $this->mate->symanticsResolveBySite(
+                $ws,
+                (string) $site['file'],
+                (int) $site['line'],
+                (int) $site['cursorByte'],
+                $snapshot,
+            );
+            $this->driverState['mate_resolve_call'] = $resolveCall;
+            if ($resolveCall['exitCode'] === 0 && is_array($resolveCall['json']) && ($resolveCall['json']['ok'] ?? false) === true) {
+                $this->lastResolve = $resolveCall['json'];
+            }
+
+            return;
+        }
+
+        throw new RuntimeException(sprintf('Unsupported driver "%s" for SYM-03.', $this->driver));
     }
 
     #[Then('the unique target is CheckoutPanel at the independently recorded source site')]
     public function thenUniqueTargetIsCheckoutPanelAtRecordedSite(): void
     {
+        $ws = $this->requireWorkspace();
+        $expectedPanel = $this->recordedSites['checkout_panel'];
+
+        if ($this->driver === 'lsp') {
+            $raw = $this->driverState['lsp_definition'] ?? null;
+            $this->assertLspUniqueLocation(
+                $raw,
+                $ws,
+                $expectedPanel,
+                'SYM-03.lsp_panel_target_resolved',
+                'LSP textDocument/definition at panel argument must return unique CheckoutPanel location at independently recorded UTF-16 site',
+            );
+
+            return;
+        }
+
+        if ($this->driver === 'serena') {
+            $tools = is_array($this->driverState['serena_tools'] ?? null) ? $this->driverState['serena_tools'] : [];
+            $discCall = $this->driverState['serena_discover_call'] ?? null;
+            $resolveCall = $this->driverState['serena_resolve_call'] ?? null;
+
+            if (!in_array('symantics_discover', $tools, true)
+                || !in_array('symantics_resolve', $tools, true)
+                || !is_array($this->lastDiscover)
+                || !is_array($this->lastResolve)
+            ) {
+                throw new AssertionFailure(
+                    'SYM-03.serena_panel_target_resolved',
+                    [
+                        'serena_tools_include' => ['symantics_discover', 'symantics_resolve'],
+                        'discover_ok' => true,
+                        'resolve_ok' => true,
+                        'target' => ['file' => $expectedPanel['file'], 'line' => $expectedPanel['line'], 'bytes' => $expectedPanel['bytes']],
+                    ],
+                    [
+                        'symantics_tools_present' => array_values(array_intersect($tools, ['symantics_discover', 'symantics_resolve'])),
+                        'discover' => is_array($discCall) ? ($discCall['json'] ?? $discCall['rawText']) : null,
+                        'resolve' => is_array($resolveCall) ? ($resolveCall['json'] ?? $resolveCall['rawText']) : null,
+                    ],
+                    'Serena MCP session must expose symantics_discover & symantics_resolve and resolve panel site to CheckoutPanel',
+                );
+            }
+
+            $this->schemaValidator->assertDiscoverEnvelope($this->lastDiscover, 'SYM-03.serena_discover_schema');
+            $this->schemaValidator->assertResolveEnvelope($this->lastResolve, 'SYM-03.serena_resolve_schema');
+            $this->assertResolvedSingleTarget($this->lastResolve, 'demo.panel', 'checkout', $expectedPanel, 'CheckoutPanel', 'SYM-03.serena');
+
+            return;
+        }
+
+        if ($this->driver === 'mate') {
+            $discCall = $this->driverState['mate_discover_call'] ?? null;
+            $resolveCall = $this->driverState['mate_resolve_call'] ?? null;
+
+            if (!is_array($this->lastDiscover) || !is_array($this->lastResolve)) {
+                throw new AssertionFailure(
+                    'SYM-03.mate_panel_target_resolved',
+                    [
+                        'discover_ok' => true,
+                        'resolve_ok' => true,
+                        'target' => ['file' => $expectedPanel['file'], 'line' => $expectedPanel['line'], 'bytes' => $expectedPanel['bytes']],
+                    ],
+                    [
+                        'discover' => is_array($discCall) ? ($discCall['json'] ?? $discCall['stdout']) : null,
+                        'resolve' => is_array($resolveCall) ? ($resolveCall['json'] ?? $resolveCall['stdout']) : null,
+                    ],
+                    'Mate symantics-discover and symantics-resolve tools must resolve panel site to CheckoutPanel',
+                );
+            }
+
+            $this->schemaValidator->assertDiscoverEnvelope($this->lastDiscover, 'SYM-03.mate_discover_schema');
+            $this->schemaValidator->assertResolveEnvelope($this->lastResolve, 'SYM-03.mate_resolve_schema');
+            $this->assertResolvedSingleTarget($this->lastResolve, 'demo.panel', 'checkout', $expectedPanel, 'CheckoutPanel', 'SYM-03.mate');
+
+            return;
+        }
+
         if ($this->lastResolve === null) {
             throw new RuntimeException('Missing resolve response for SYM-03');
         }
 
         /** @var array<string, mixed> $result */
         $result = $this->lastResolve['result'];
-        $expectedPanel = $this->recordedSites['checkout_panel'];
-
         if (($result['state'] ?? null) !== 'resolved'
             || ($result['key']['domain'] ?? null) !== 'demo.panel'
             || ($result['key']['value'] ?? null) !== 'checkout'
@@ -871,9 +1156,98 @@ PHP . "\n");
     public function thenIconDeclarationHasNoUseAtThatSite(): void
     {
         $ws = $this->requireWorkspace();
-        $snapshot = is_array($this->lastDiscover) ? (string) $this->lastDiscover['snapshot'] : null;
+        $expectedIcon = $this->recordedSites['checkout_icon'];
+        $snapshot = is_array($this->lastDiscover) ? (string) $this->lastDiscover['snapshot'] : '';
 
-        $iconCall = $this->cli->resolveByKey($ws, 'demo.icon', 'checkout', $snapshot);
+        if ($this->driver === 'lsp') {
+            $iconUri = LspDriver::pathToUri($ws . '/' . $expectedIcon['file']);
+            $rawRefs = $this->lsp->references(
+                $iconUri,
+                (int) $expectedIcon['lspLine'],
+                (int) $expectedIcon['utf16Cursor'],
+                false,
+            );
+            if (!is_array($rawRefs)) {
+                throw new AssertionFailure(
+                    'SYM-03.lsp_icon_references_array',
+                    [],
+                    $rawRefs,
+                    'LSP textDocument/references on CheckoutIcon must return an empty array (not null)',
+                );
+            }
+            $locations = LspDriver::normalizeLocations($rawRefs);
+            foreach ($locations as $loc) {
+                $rel = LspDriver::uriToRelativePath($loc['uri'], $ws);
+                if ($rel === 'src/Controller/ShopController.php') {
+                    throw new AssertionFailure(
+                        'SYM-03.lsp_icon_no_ref_in_shop_controller',
+                        'no reference in src/Controller/ShopController.php',
+                        $locations,
+                        'CheckoutIcon must have no reference at ShopController panel site',
+                    );
+                }
+            }
+            if ($locations !== []) {
+                throw new AssertionFailure(
+                    'SYM-03.lsp_icon_zero_references',
+                    [],
+                    $locations,
+                    'CheckoutIcon must have zero references across the fixture workspace',
+                );
+            }
+
+            return;
+        }
+
+        if ($this->driver === 'serena') {
+            $iconCall = $this->serena->resolveByKey($ws, 'demo.icon', 'checkout', $snapshot);
+            if ($iconCall['isError'] || !is_array($iconCall['json']) || ($iconCall['json']['ok'] ?? false) !== true) {
+                throw new AssertionFailure(
+                    'SYM-03.serena_icon_resolve_ok',
+                    ['ok' => true, 'domain' => 'demo.icon', 'value' => 'checkout'],
+                    $iconCall['json'] ?? $iconCall['rawText'],
+                    'Serena resolve for demo.icon/checkout failed',
+                );
+            }
+            $this->schemaValidator->assertResolveEnvelope($iconCall['json'], 'SYM-03.serena_icon_schema');
+            $this->assertResolvedSingleTarget($iconCall['json'], 'demo.icon', 'checkout', $expectedIcon, 'CheckoutIcon', 'SYM-03.serena_icon');
+            if (($iconCall['json']['result']['references'] ?? null) !== []) {
+                throw new AssertionFailure(
+                    'SYM-03.serena_icon_zero_refs',
+                    [],
+                    $iconCall['json']['result']['references'] ?? null,
+                    'CheckoutIcon must have zero references via Serena',
+                );
+            }
+
+            return;
+        }
+
+        if ($this->driver === 'mate') {
+            $iconCall = $this->mate->symanticsResolveByKey($ws, 'demo.icon', 'checkout', $snapshot);
+            if ($iconCall['exitCode'] !== 0 || !is_array($iconCall['json']) || ($iconCall['json']['ok'] ?? false) !== true) {
+                throw new AssertionFailure(
+                    'SYM-03.mate_icon_resolve_ok',
+                    ['ok' => true, 'domain' => 'demo.icon', 'value' => 'checkout'],
+                    $iconCall['json'] ?? $iconCall['stdout'],
+                    'Mate resolve for demo.icon/checkout failed',
+                );
+            }
+            $this->schemaValidator->assertResolveEnvelope($iconCall['json'], 'SYM-03.mate_icon_schema');
+            $this->assertResolvedSingleTarget($iconCall['json'], 'demo.icon', 'checkout', $expectedIcon, 'CheckoutIcon', 'SYM-03.mate_icon');
+            if (($iconCall['json']['result']['references'] ?? null) !== []) {
+                throw new AssertionFailure(
+                    'SYM-03.mate_icon_zero_refs',
+                    [],
+                    $iconCall['json']['result']['references'] ?? null,
+                    'CheckoutIcon must have zero references via Mate',
+                );
+            }
+
+            return;
+        }
+
+        $iconCall = $this->cli->resolveByKey($ws, 'demo.icon', 'checkout', $snapshot !== '' ? $snapshot : null);
         if ($iconCall['exitCode'] !== 0) {
             throw new AssertionFailure('SYM-03.icon_resolve_exit_code', 0, $iconCall['exitCode'], 'Resolving demo.icon/checkout failed');
         }
@@ -881,8 +1255,6 @@ PHP . "\n");
 
         /** @var array<string, mixed> $result */
         $result = $iconCall['json']['result'];
-        $expectedIcon = $this->recordedSites['checkout_icon'];
-
         if (($result['state'] ?? null) !== 'resolved'
             || count($result['definitions'] ?? []) !== 1
             || ($result['definitions'][0]['file'] ?? null) !== $expectedIcon['file']
@@ -998,6 +1370,69 @@ PHP . "\n");
             "'invoice'",
             "zone: 'invoice'",
         );
+
+        if ($this->driver === 'lsp') {
+            $lsp2 = new LspDriver($this->repoRoot);
+            try {
+                $lsp2->start($copyDir);
+                $lsp2->initialize($copyDir, ['utf-16']);
+                $lsp2->initialized();
+                foreach (['src/Billing/InvoiceZone.php', 'src/Billing/InvoiceHandler.php'] as $rel) {
+                    $abs = $copyDir . '/' . $rel;
+                    $lsp2->didOpen(LspDriver::pathToUri($abs), (string) file_get_contents($abs), 1);
+                }
+                $rawDef = $lsp2->definition(
+                    LspDriver::pathToUri($copyDir . '/' . $refSite['file']),
+                    (int) $refSite['lspLine'],
+                    (int) $refSite['utf16Cursor'],
+                );
+                $this->assertLspUniqueLocation(
+                    $rawDef,
+                    $copyDir,
+                    $expectedDefSite,
+                    'SYM-03.lsp_unrelated_vocabulary_resolved',
+                    'Unrelated vocabulary billing.zone/invoice must resolve via LSP without modifying the analyzer',
+                );
+            } finally {
+                $lsp2->shutdownAndExit();
+            }
+
+            return;
+        }
+
+        if ($this->driver === 'serena') {
+            $discCall = $this->serena->discover($copyDir);
+            if ($discCall['isError'] || !is_array($discCall['json']) || ($discCall['json']['ok'] ?? false) !== true) {
+                throw new AssertionFailure('SYM-03.serena_billing_discover', ['ok' => true], $discCall['json'] ?? $discCall['rawText'], 'Serena discover failed on billing.zone vocabulary');
+            }
+            $this->schemaValidator->assertDiscoverEnvelope($discCall['json'], 'SYM-03.serena_billing_discover_schema');
+            $snapshot = (string) $discCall['json']['snapshot'];
+            $resCall = $this->serena->resolveBySite($copyDir, (string) $refSite['file'], (int) $refSite['line'], (int) $refSite['cursorByte'], $snapshot);
+            if ($resCall['isError'] || !is_array($resCall['json']) || ($resCall['json']['ok'] ?? false) !== true) {
+                throw new AssertionFailure('SYM-03.serena_billing_resolve', ['ok' => true], $resCall['json'] ?? $resCall['rawText'], 'Serena resolve failed on billing.zone vocabulary');
+            }
+            $this->schemaValidator->assertResolveEnvelope($resCall['json'], 'SYM-03.serena_billing_resolve_schema');
+            $this->assertResolvedSingleTarget($resCall['json'], 'billing.zone', 'invoice', $expectedDefSite, 'InvoiceZone', 'SYM-03.serena_unrelated');
+
+            return;
+        }
+
+        if ($this->driver === 'mate') {
+            $discCall = $this->mate->symanticsDiscover($copyDir);
+            if ($discCall['exitCode'] !== 0 || !is_array($discCall['json']) || ($discCall['json']['ok'] ?? false) !== true) {
+                throw new AssertionFailure('SYM-03.mate_billing_discover', ['ok' => true], $discCall['json'] ?? $discCall['stdout'], 'Mate discover failed on billing.zone vocabulary');
+            }
+            $this->schemaValidator->assertDiscoverEnvelope($discCall['json'], 'SYM-03.mate_billing_discover_schema');
+            $snapshot = (string) $discCall['json']['snapshot'];
+            $resCall = $this->mate->symanticsResolveBySite($copyDir, (string) $refSite['file'], (int) $refSite['line'], (int) $refSite['cursorByte'], $snapshot);
+            if ($resCall['exitCode'] !== 0 || !is_array($resCall['json']) || ($resCall['json']['ok'] ?? false) !== true) {
+                throw new AssertionFailure('SYM-03.mate_billing_resolve', ['ok' => true], $resCall['json'] ?? $resCall['stdout'], 'Mate resolve failed on billing.zone vocabulary');
+            }
+            $this->schemaValidator->assertResolveEnvelope($resCall['json'], 'SYM-03.mate_billing_resolve_schema');
+            $this->assertResolvedSingleTarget($resCall['json'], 'billing.zone', 'invoice', $expectedDefSite, 'InvoiceZone', 'SYM-03.mate_unrelated');
+
+            return;
+        }
 
         $discoverCall = $this->cli->discover($copyDir);
         $this->schemaValidator->assertDiscoverEnvelope($discoverCall['json'], 'SYM-03.billing_discover_schema');
@@ -1570,6 +2005,1936 @@ PHP . "\n");
     }
 
     // -------------------------------------------------------------------------
+    // SYM-06: Source collisions survive Symfony's effective registration
+    // -------------------------------------------------------------------------
+
+    #[Given('two same-name declarations at distinct sites in a controlled controller')]
+    public function givenTwoSameNameDeclarationsInControlledController(): void
+    {
+        $ws = $this->workspaces->createSkeletonCopy();
+        $this->workspaceDir = $ws;
+        $symanticsRepo = $this->ensureSymanticsArtifactsRepo();
+
+        $this->workspaces->runComposer($ws, [
+            'config',
+            'repositories.symantics',
+            'composer',
+            'file://' . $symanticsRepo,
+        ]);
+        $this->workspaces->runComposer($ws, [
+            'require',
+            '--dev',
+            'minspec/symantics-bundle:^0.1',
+            '--no-interaction',
+            '--no-progress',
+            '--prefer-dist',
+        ]);
+
+        $this->artifacts->assertNoSymlinks($ws . '/vendor/minspec', 'SYM-06.no_symlinks');
+        $this->cli->assertInstalledBinary($ws);
+
+        $fixtureController = $this->repoRoot . '/tests/fixtures/sym06-collision/src/Controller/CollisionController.php';
+        copy($fixtureController, $ws . '/src/Controller/CollisionController.php');
+
+        $this->recordedSites['shared_route_first'] = $this->siteLocator->locateLiteral(
+            $ws,
+            'src/Controller/CollisionController.php',
+            "'shared_route'",
+            "#[Route('/first', name: 'shared_route')]",
+        );
+        $this->recordedSites['shared_route_second'] = $this->siteLocator->locateLiteral(
+            $ws,
+            'src/Controller/CollisionController.php',
+            "'shared_route'",
+            "#[Route('/second', name: 'shared_route')]",
+        );
+
+        if ($this->recordedSites['shared_route_first']['line'] === $this->recordedSites['shared_route_second']['line']) {
+            throw new RuntimeException('SYM-06 fixture routes must sit at distinct lines');
+        }
+    }
+
+    #[Given('a trusted Symfony application has registered the two routes in a known order')]
+    public function givenTrustedSymfonyAppRegisteredTwoRoutesInKnownOrder(): void
+    {
+        $ws = $this->requireWorkspace();
+
+        // Positive control 1: real Symfony RouterInterface registers shared_route -> /second (last wins).
+        $routerProbe = $this->appProbe->inspectRegisteredRoute($ws, 'shared_route', 'dev', true, true);
+        $httpSecond = $this->appProbe->requestPath($ws, '/second', 'dev', true, false);
+        $routerOk = $routerProbe['found'] === true
+            && $routerProbe['path'] === '/second'
+            && $httpSecond['status'] === 200
+            && $httpSecond['content'] === 'second-route';
+
+        $this->receipt->recordPositiveControl('symfony_router_last_registration_wins', $routerOk, [
+            'router_probe' => $routerProbe,
+            'http_second' => ['status' => $httpSecond['status'], 'content' => $httpSecond['content']],
+        ]);
+        if (!$routerOk) {
+            throw new AssertionFailure(
+                'SYM-06.positive_control_symfony_router',
+                ['found' => true, 'path' => '/second', 'http_status' => 200, 'content' => 'second-route'],
+                ['router_probe' => $routerProbe, 'http_second' => $httpSecond],
+                'Controlled Symfony 8.2 app must register shared_route at /second via last-registration-wins',
+            );
+        }
+
+        // Positive control 2: symantics:observe without --trust-runtime MUST refuse with exit 4.
+        $untrustedObserve = $this->appProbe->runConsoleObserve($ws, trustRuntime: false, env: 'dev');
+        $refusalOk = $untrustedObserve['exitCode'] === 4
+            && is_array($untrustedObserve['json'])
+            && ($untrustedObserve['json']['ok'] ?? null) === false
+            && ($untrustedObserve['json']['error']['code'] ?? null) === 'trust_refused';
+        $this->receipt->recordPositiveControl('observe_refuses_without_trust_flag', $refusalOk, [
+            'exitCode' => $untrustedObserve['exitCode'],
+            'json' => $untrustedObserve['json'],
+        ]);
+        if (!$refusalOk) {
+            throw new AssertionFailure(
+                'SYM-06.positive_control_observe_trust_gate',
+                ['exitCode' => 4, 'error.code' => 'trust_refused'],
+                $untrustedObserve,
+                'bin/console symantics:observe without --trust-runtime must exit 4 with trust_refused',
+            );
+        }
+    }
+
+    #[When('I compare source sites with the route collection of that build')]
+    public function whenCompareSourceSitesWithRouteCollectionOfBuild(): void
+    {
+        $ws = $this->requireWorkspace();
+
+        $discoverCall = $this->cli->discover($ws, env: 'dev');
+        if ($discoverCall['exitCode'] !== 0) {
+            throw new AssertionFailure('SYM-06.static_discover_exit', 0, $discoverCall['exitCode'], 'Static discover failed for SYM-06');
+        }
+        $this->schemaValidator->assertDiscoverEnvelope($discoverCall['json'], 'SYM-06.static_discover_schema');
+        $this->lastDiscover = $discoverCall['json'];
+        $diskSnapshot = (string) $discoverCall['json']['snapshot'];
+        $this->driverState['disk_snapshot'] = $diskSnapshot;
+
+        $staticResolve = $this->cli->resolveByKey($ws, 'symfony.route', 'shared_route', $diskSnapshot);
+        if ($staticResolve['exitCode'] !== 0) {
+            throw new AssertionFailure('SYM-06.static_resolve_exit', 0, $staticResolve['exitCode'], 'Static resolve failed for shared_route');
+        }
+        $this->schemaValidator->assertResolveEnvelope($staticResolve['json'], 'SYM-06.static_resolve_schema');
+        $this->lastResolve = $staticResolve['json'];
+
+        $observeCall = $this->appProbe->runConsoleObserve($ws, trustRuntime: true, env: 'dev');
+        $this->driverState['observe_call'] = $observeCall;
+    }
+
+    #[Then('source resolution is ambiguous and returns both declaration sites')]
+    public function thenSourceResolutionIsAmbiguousAndReturnsBothDeclarationSites(): void
+    {
+        if (!is_array($this->lastResolve)) {
+            throw new RuntimeException('Missing static resolve result for SYM-06');
+        }
+
+        /** @var array<string, mixed> $result */
+        $result = $this->lastResolve['result'];
+        $defs = is_array($result['definitions'] ?? null) ? $result['definitions'] : [];
+        $first = $this->recordedSites['shared_route_first'];
+        $second = $this->recordedSites['shared_route_second'];
+
+        if (($result['state'] ?? null) !== 'ambiguous'
+            || ($result['gaps']['definitions'] ?? null) !== []
+            || count($defs) !== 2
+        ) {
+            throw new AssertionFailure(
+                'SYM-06.static_collision_ambiguous',
+                ['state' => 'ambiguous', 'gaps.definitions' => [], 'definitions_count' => 2],
+                ['state' => $result['state'] ?? null, 'gaps' => $result['gaps'] ?? null, 'definitions' => $defs],
+                'Static resolution of two same-name #[Route] declarations must be ambiguous with both sites',
+            );
+        }
+
+        $actualPairs = array_map(
+            static fn (array $d): array => ['file' => $d['file'], 'line' => $d['line'], 'bytes' => $d['bytes']],
+            $defs,
+        );
+        $expectedFirst = ['file' => $first['file'], 'line' => $first['line'], 'bytes' => $first['bytes']];
+        $expectedSecond = ['file' => $second['file'], 'line' => $second['line'], 'bytes' => $second['bytes']];
+
+        if (!in_array($expectedFirst, $actualPairs, true) || !in_array($expectedSecond, $actualPairs, true)) {
+            throw new AssertionFailure(
+                'SYM-06.static_collision_exact_sites',
+                [$expectedFirst, $expectedSecond],
+                $actualPairs,
+                'Static ambiguous definitions must match both independently recorded CollisionController declaration sites',
+            );
+        }
+    }
+
+    #[Then("the effective observation has one route matching Symfony's last registration")]
+    public function thenEffectiveObservationHasOneRouteMatchingLastRegistration(): void
+    {
+        /** @var array{exitCode: int, stdout: string, stderr: string, json: ?array<string, mixed>}|null $observeCall */
+        $observeCall = $this->driverState['observe_call'] ?? null;
+        if ($observeCall === null || $observeCall['exitCode'] !== 0 || !is_array($observeCall['json'])) {
+            throw new AssertionFailure(
+                'SYM-06.runtime_observe_exit',
+                ['exitCode' => 0, 'valid_json' => true],
+                $observeCall,
+                'Trusted bin/console symantics:observe --trust-runtime must exit 0 with valid JSON',
+            );
+        }
+
+        $observe = $observeCall['json'];
+        $this->schemaValidator->assertObserveEnvelope($observe, 'SYM-06.observe_envelope_schema');
+
+        $diskSnapshot = (string) ($this->driverState['disk_snapshot'] ?? '');
+        if (($observe['available'] ?? false) !== true
+            || ($observe['unavailable_reason'] ?? null) !== null
+            || ($observe['build_id'] ?? '') === ''
+            || ($observe['build_id'] ?? '') === 'bootstrap'
+            || ($observe['source_snapshot'] ?? null) !== $diskSnapshot
+        ) {
+            throw new AssertionFailure(
+                'SYM-06.runtime_observation_available',
+                [
+                    'available' => true,
+                    'unavailable_reason' => null,
+                    'build_id' => 'non-bootstrap build identifier',
+                    'source_snapshot' => $diskSnapshot,
+                ],
+                [
+                    'available' => $observe['available'] ?? null,
+                    'unavailable_reason' => $observe['unavailable_reason'] ?? null,
+                    'build_id' => $observe['build_id'] ?? null,
+                    'source_snapshot' => $observe['source_snapshot'] ?? null,
+                ],
+                'Trusted runtime observation must be available with real build_id and disk source_snapshot',
+            );
+        }
+
+        $routes = is_array($observe['routes'] ?? null) ? $observe['routes'] : [];
+        $sharedRoutes = array_values(array_filter(
+            $routes,
+            static fn (mixed $r): bool => is_array($r) && ($r['name'] ?? null) === 'shared_route',
+        ));
+
+        if (count($sharedRoutes) !== 1 || ($sharedRoutes[0]['path'] ?? null) !== '/second') {
+            throw new AssertionFailure(
+                'SYM-06.runtime_effective_last_route',
+                [['name' => 'shared_route', 'path' => '/second']],
+                $sharedRoutes,
+                'Effective runtime observation must contain exactly one shared_route matching Symfony last registration (/second)',
+            );
+        }
+
+        $this->driverState['observed_build'] = $observe;
+    }
+
+    #[Then('an unsaved edit cannot relabel that observation as the edited build')]
+    public function thenUnsavedEditCannotRelabelObservationAsEditedBuild(): void
+    {
+        $ws = $this->requireWorkspace();
+        $diskSnapshot = (string) ($this->driverState['disk_snapshot'] ?? '');
+        /** @var array<string, mixed> $observedBuild */
+        $observedBuild = $this->driverState['observed_build'] ?? [];
+
+        $controllerPath = 'src/Controller/CollisionController.php';
+        $original = (string) file_get_contents($ws . '/' . $controllerPath);
+        $edited = str_replace("'/second'", "'/second-unsaved-edit'", $original);
+        if ($edited === $original) {
+            throw new RuntimeException('Failed to construct unsaved edit buffer for CollisionController.php');
+        }
+
+        $editedDiscover = $this->cli->discover($ws, env: 'dev', buffers: [$controllerPath => $edited]);
+        if ($editedDiscover['exitCode'] !== 0) {
+            throw new AssertionFailure('SYM-06.edited_buffer_discover_exit', 0, $editedDiscover['exitCode'], 'Discover with unsaved buffer failed');
+        }
+        $this->schemaValidator->assertDiscoverEnvelope($editedDiscover['json'], 'SYM-06.edited_buffer_discover_schema');
+        $editedSnapshot = (string) $editedDiscover['json']['snapshot'];
+
+        if ($editedSnapshot === $diskSnapshot) {
+            throw new AssertionFailure(
+                'SYM-06.unsaved_edit_changes_static_snapshot',
+                'edited static snapshot !== disk snapshot',
+                ['disk' => $diskSnapshot, 'edited' => $editedSnapshot],
+                'Unsaved buffer edit must produce a new static snapshot digest',
+            );
+        }
+
+        $observeAfterEdit = $this->appProbe->runConsoleObserve($ws, trustRuntime: true, env: 'dev');
+        if ($observeAfterEdit['exitCode'] !== 0 || !is_array($observeAfterEdit['json'])) {
+            throw new AssertionFailure('SYM-06.reobserve_after_buffer_exit', 0, $observeAfterEdit, 'Re-observing compiled build failed');
+        }
+        $reobserved = $observeAfterEdit['json'];
+
+        if (($reobserved['source_snapshot'] ?? null) !== $diskSnapshot
+            || ($reobserved['source_snapshot'] ?? null) === $editedSnapshot
+            || ($observedBuild['source_snapshot'] ?? null) !== $diskSnapshot
+        ) {
+            throw new AssertionFailure(
+                'SYM-06.runtime_observation_not_relabeled_as_edited_build',
+                ['source_snapshot' => $diskSnapshot, 'not_equal_edited_snapshot' => $editedSnapshot],
+                ['before' => $observedBuild['source_snapshot'] ?? null, 'after' => $reobserved['source_snapshot'] ?? null],
+                'Runtime observation source_snapshot must stay bound to the disk build snapshot, never relabeled as the edited buffer snapshot',
+            );
+        }
+
+        $routes = is_array($reobserved['routes'] ?? null) ? $reobserved['routes'] : [];
+        $sharedRoutes = array_values(array_filter(
+            $routes,
+            static fn (mixed $r): bool => is_array($r) && ($r['name'] ?? null) === 'shared_route',
+        ));
+        if (count($sharedRoutes) !== 1 || ($sharedRoutes[0]['path'] ?? null) !== '/second') {
+            throw new AssertionFailure(
+                'SYM-06.runtime_observation_keeps_disk_route_path',
+                [['name' => 'shared_route', 'path' => '/second']],
+                $sharedRoutes,
+                'Unsaved buffer edit must not alter compiled runtime route observation (/second)',
+            );
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // SYM-07: A grammar edit moves a reference while the call site is untouched
+    // -------------------------------------------------------------------------
+
+    #[Given('the installed checkout panel and icon vocabulary and its disk snapshot')]
+    public function givenInstalledCheckoutPanelAndIconVocabularyAndDiskSnapshot(): void
+    {
+        $symanticsRepo = $this->ensureSymanticsArtifactsRepo();
+        $fixturePkgRepo = $this->ensureDemoVocabPackageRepo();
+
+        $fixtureDir = $this->repoRoot . '/tests/fixtures/sym03-vocabulary';
+        $ws = $this->workspaces->createFixtureConsumer($fixtureDir, $symanticsRepo, $fixturePkgRepo);
+        $this->workspaceDir = $ws;
+
+        $this->artifacts->assertNoSymlinks($ws . '/vendor/minspec', 'SYM-07.no_symlinks_minspec');
+        $this->artifacts->assertNoSymlinks($ws . '/vendor/fixture', 'SYM-07.no_symlinks_fixture');
+        $this->cli->assertInstalledBinary($ws);
+
+        $this->recordedSites['checkout_panel'] = $this->siteLocator->locateLiteral(
+            $ws,
+            'src/Panel/CheckoutPanel.php',
+            "'checkout'",
+            "#[AsPanel('checkout')]",
+        );
+        $this->recordedSites['checkout_icon'] = $this->siteLocator->locateLiteral(
+            $ws,
+            'src/Icon/CheckoutIcon.php',
+            "'checkout'",
+            "#[AsIcon('checkout')]",
+        );
+        $this->recordedSites['panel_reference'] = $this->siteLocator->locateLiteral(
+            $ws,
+            'src/Controller/ShopController.php',
+            "'checkout'",
+            "panel: 'checkout'",
+        );
+
+        $this->baseline['source_hashes'] = $this->workspaces->hashFilesInPaths($ws, [
+            'src',
+            'vendor/fixture/demo-vocab/src',
+        ]);
+        $this->baseline['opens_rel'] = 'vendor/fixture/demo-vocab/src/Opens.php';
+        $this->baseline['opens_original'] = (string) file_get_contents($ws . '/vendor/fixture/demo-vocab/src/Opens.php');
+
+        if ($this->driver === 'cli') {
+            $disc = $this->cli->discover($ws);
+            if ($disc['exitCode'] !== 0) {
+                $this->receipt->recordPositiveControl('cli_baseline_checkout_panel', false, $disc);
+                throw new AssertionFailure('SYM-07.cli_baseline_discover', 0, $disc['exitCode'], 'Baseline CLI discover failed');
+            }
+            $this->schemaValidator->assertDiscoverEnvelope($disc['json'], 'SYM-07.cli_baseline_discover_schema');
+            $diskSnap = (string) $disc['json']['snapshot'];
+            $this->driverState['disk_snapshot'] = $diskSnap;
+
+            $site = $this->recordedSites['panel_reference'];
+            $baseRes = $this->cli->resolveBySite($ws, (string) $site['file'], (int) $site['line'], (int) $site['cursorByte'], $diskSnap);
+            $baseOk = $baseRes['exitCode'] === 0
+                && ($baseRes['json']['result']['state'] ?? null) === 'resolved'
+                && ($baseRes['json']['result']['key']['domain'] ?? null) === 'demo.panel'
+                && ($baseRes['json']['result']['definitions'][0]['file'] ?? null) === 'src/Panel/CheckoutPanel.php';
+            $this->receipt->recordPositiveControl('cli_baseline_checkout_panel', $baseOk, [
+                'snapshot' => $diskSnap,
+                'target' => $baseRes['json']['result']['definitions'][0]['file'] ?? null,
+            ]);
+            if (!$baseOk) {
+                throw new AssertionFailure('SYM-07.cli_baseline_checkout_panel', 'CheckoutPanel', $baseRes['json'], 'Baseline panel site must resolve to CheckoutPanel');
+            }
+
+            return;
+        }
+
+        if ($this->driver === 'lsp') {
+            $this->lsp->start($ws);
+            $init = $this->lsp->initialize($ws, ['utf-16']);
+            $this->lsp->initialized();
+
+            $caps = is_array($init['capabilities'] ?? null) ? $init['capabilities'] : [];
+            $initOk = !empty($caps['definitionProvider']) && !empty($caps['referencesProvider']);
+            $this->driverState['lsp_pid'] = $this->lsp->getPid();
+            $this->receipt->recordPositiveControl('lsp_initialize_handshake', $initOk, [
+                'serverInfo' => $init['serverInfo'] ?? null,
+                'pid' => $this->lsp->getPid(),
+            ]);
+            if (!$initOk) {
+                throw new AssertionFailure('SYM-07.lsp_init_capabilities', ['definitionProvider' => true, 'referencesProvider' => true], $caps, 'LSP must advertise definition/references providers');
+            }
+
+            foreach ([
+                'src/Controller/ShopController.php',
+                'src/Panel/CheckoutPanel.php',
+                'src/Icon/CheckoutIcon.php',
+                'vendor/fixture/demo-vocab/src/Opens.php',
+            ] as $rel) {
+                $abs = $ws . '/' . $rel;
+                $this->lsp->didOpen(LspDriver::pathToUri($abs), (string) file_get_contents($abs), 1);
+            }
+
+            $ref = $this->recordedSites['panel_reference'];
+            $this->driverState['lsp_initial_def'] = $this->lsp->definition(
+                LspDriver::pathToUri($ws . '/' . $ref['file']),
+                (int) $ref['lspLine'],
+                (int) $ref['utf16Cursor'],
+            );
+
+            return;
+        }
+
+        if ($this->driver === 'serena') {
+            $hostBin = $this->ensureHostIsolatedAnalyzer();
+            $this->serena->start($hostBin);
+            $init = $this->serena->initialize();
+            $toolNames = $this->serena->listToolNames();
+            $hasNative = in_array('find_file', $toolNames, true) && in_array('list_dir', $toolNames, true);
+            $this->driverState['serena_tools'] = $toolNames;
+            $this->driverState['serena_pid'] = $this->serena->getPid();
+            $this->receipt->recordPositiveControl('serena_mcp_native_tools', $hasNative, [
+                'serverInfo' => $init['serverInfo'] ?? null,
+                'tool_count' => count($toolNames),
+            ]);
+            if (!$hasNative) {
+                throw new AssertionFailure('SYM-07.serena_native_tools', ['find_file', 'list_dir'], $toolNames, 'Native Serena tools must remain exposed');
+            }
+
+            $disc = $this->serena->discover($ws);
+            $this->driverState['serena_baseline_discover'] = $disc;
+            if (!$disc['isError'] && is_array($disc['json']) && ($disc['json']['ok'] ?? false) === true) {
+                $this->driverState['disk_snapshot'] = (string) $disc['json']['snapshot'];
+            } else {
+                $this->driverState['disk_snapshot'] = str_repeat('a', 64);
+            }
+
+            return;
+        }
+
+        throw new RuntimeException(sprintf('Unsupported driver "%s" for SYM-07.', $this->driver));
+    }
+
+    #[When('I change only the Opens parameter marker from "demo.panel" to "demo.icon" in a buffer')]
+    public function whenChangeOnlyOpensMarkerFromPanelToIconInBuffer(): void
+    {
+        $ws = $this->requireWorkspace();
+        $opensRel = (string) $this->baseline['opens_rel'];
+        $originalOpens = (string) $this->baseline['opens_original'];
+        $editedOpens = str_replace("#[References('demo.panel')]", "#[References('demo.icon')]", $originalOpens);
+        if ($editedOpens === $originalOpens) {
+            throw new RuntimeException('Failed to replace demo.panel with demo.icon in Opens.php buffer');
+        }
+        $this->driverState['edited_opens'] = $editedOpens;
+
+        $ref = $this->recordedSites['panel_reference'];
+        $panelDef = $this->recordedSites['checkout_panel'];
+
+        if ($this->driver === 'cli') {
+            $diskSnap = (string) $this->driverState['disk_snapshot'];
+            $buffers = [$opensRel => $editedOpens];
+
+            // Submit edited buffer with obsolete disk snapshot -> must fail stale_snapshot (exit 3).
+            $this->driverState['stale_call'] = $this->cli->resolveBySite(
+                $ws,
+                (string) $ref['file'],
+                (int) $ref['line'],
+                (int) $ref['cursorByte'],
+                $diskSnap,
+                $buffers,
+            );
+
+            // Rediscover with edited buffer -> fresh snapshot.
+            $editedDisc = $this->cli->discover($ws, buffers: $buffers);
+            if ($editedDisc['exitCode'] !== 0) {
+                throw new AssertionFailure('SYM-07.cli_edited_discover', 0, $editedDisc['exitCode'], 'CLI discover with edited Opens buffer failed');
+            }
+            $this->schemaValidator->assertDiscoverEnvelope($editedDisc['json'], 'SYM-07.cli_edited_discover_schema');
+            $editedSnap = (string) $editedDisc['json']['snapshot'];
+            $this->driverState['edited_snapshot'] = $editedSnap;
+
+            $editedRes = $this->cli->resolveBySite(
+                $ws,
+                (string) $ref['file'],
+                (int) $ref['line'],
+                (int) $ref['cursorByte'],
+                $editedSnap,
+                $buffers,
+            );
+            $this->driverState['edited_resolve'] = $editedRes;
+
+            $panelAfter = $this->cli->resolveByKey($ws, 'demo.panel', 'checkout', $editedSnap, $buffers);
+            $this->driverState['panel_after_edit'] = $panelAfter;
+
+            return;
+        }
+
+        if ($this->driver === 'lsp') {
+            $opensUri = LspDriver::pathToUri($ws . '/' . $opensRel);
+            $this->lsp->didChange($opensUri, $editedOpens, 2);
+
+            $this->driverState['lsp_edited_def'] = $this->lsp->definition(
+                LspDriver::pathToUri($ws . '/' . $ref['file']),
+                (int) $ref['lspLine'],
+                (int) $ref['utf16Cursor'],
+            );
+            $this->driverState['lsp_panel_refs_after_edit'] = $this->lsp->references(
+                LspDriver::pathToUri($ws . '/' . $panelDef['file']),
+                (int) $panelDef['lspLine'],
+                (int) $panelDef['utf16Cursor'],
+                false,
+            );
+
+            return;
+        }
+
+        if ($this->driver === 'serena') {
+            $diskSnap = (string) $this->driverState['disk_snapshot'];
+            $buffers = [$opensRel => $editedOpens];
+
+            // Submit edited buffer with obsolete disk snapshot inside persistent Serena session.
+            $this->driverState['stale_call'] = $this->serena->resolveBySite(
+                $ws,
+                (string) $ref['file'],
+                (int) $ref['line'],
+                (int) $ref['cursorByte'],
+                $diskSnap,
+                $buffers,
+            );
+
+            $editedDisc = $this->serena->discover($ws, $buffers);
+            $this->driverState['edited_discover'] = $editedDisc;
+            $editedSnap = (!$editedDisc['isError'] && is_array($editedDisc['json']) && ($editedDisc['json']['ok'] ?? false) === true)
+                ? (string) $editedDisc['json']['snapshot']
+                : '';
+            $this->driverState['edited_snapshot'] = $editedSnap;
+
+            $this->driverState['edited_resolve'] = $this->serena->resolveBySite(
+                $ws,
+                (string) $ref['file'],
+                (int) $ref['line'],
+                (int) $ref['cursorByte'],
+                $editedSnap,
+                $buffers,
+            );
+            $this->driverState['panel_after_edit'] = $this->serena->resolveByKey(
+                $ws,
+                'demo.panel',
+                'checkout',
+                $editedSnap,
+                $buffers,
+            );
+
+            return;
+        }
+
+        throw new RuntimeException(sprintf('Unsupported driver "%s" for SYM-07.', $this->driver));
+    }
+
+    #[Then('the same checkout use navigates to CheckoutIcon and disappears from CheckoutPanel references')]
+    public function thenSameCheckoutUseNavigatesToIconAndDisappearsFromPanelRefs(): void
+    {
+        $ws = $this->requireWorkspace();
+        $expectedIcon = $this->recordedSites['checkout_icon'];
+        $expectedPanel = $this->recordedSites['checkout_panel'];
+
+        if ($this->driver === 'cli') {
+            $editedRes = $this->driverState['edited_resolve'];
+            if ($editedRes['exitCode'] !== 0) {
+                throw new AssertionFailure('SYM-07.cli_edited_resolve_exit', 0, $editedRes, 'CLI resolve with edited buffer failed');
+            }
+            $this->schemaValidator->assertResolveEnvelope($editedRes['json'], 'SYM-07.cli_edited_resolve_schema');
+            $this->assertResolvedSingleTarget($editedRes['json'], 'demo.icon', 'checkout', $expectedIcon, 'CheckoutIcon', 'SYM-07.cli_edited');
+
+            $panelAfter = $this->driverState['panel_after_edit'];
+            if ($panelAfter['exitCode'] !== 0) {
+                throw new AssertionFailure('SYM-07.cli_panel_after_exit', 0, $panelAfter, 'CLI resolve for CheckoutPanel after edit failed');
+            }
+            $this->schemaValidator->assertResolveEnvelope($panelAfter['json'], 'SYM-07.cli_panel_after_schema');
+            if (($panelAfter['json']['result']['references'] ?? null) !== []) {
+                throw new AssertionFailure(
+                    'SYM-07.cli_panel_references_empty',
+                    [],
+                    $panelAfter['json']['result']['references'] ?? null,
+                    'CheckoutPanel must have zero references after Opens::$panel switches to demo.icon',
+                );
+            }
+
+            return;
+        }
+
+        if ($this->driver === 'lsp') {
+            $this->assertLspUniqueLocation(
+                $this->driverState['lsp_edited_def'] ?? null,
+                $ws,
+                $expectedIcon,
+                'SYM-07.lsp_edited_definition_checkout_icon',
+                'After didChange switching Opens::$panel to demo.icon, LSP definition must resolve uniquely to CheckoutIcon',
+            );
+
+            $this->assertLspUniqueLocation(
+                $this->driverState['lsp_initial_def'] ?? null,
+                $ws,
+                $expectedPanel,
+                'SYM-07.lsp_initial_definition_checkout_panel',
+                'Initial LSP definition before didChange must have resolved to CheckoutPanel',
+            );
+
+            $panelRefs = $this->driverState['lsp_panel_refs_after_edit'] ?? null;
+            if (!is_array($panelRefs) || LspDriver::normalizeLocations($panelRefs) !== []) {
+                throw new AssertionFailure(
+                    'SYM-07.lsp_panel_references_empty',
+                    [],
+                    $panelRefs,
+                    'After didChange, CheckoutPanel must have empty LSP references (no superseded ShopController ref)',
+                );
+            }
+
+            return;
+        }
+
+        if ($this->driver === 'serena') {
+            $editedRes = $this->driverState['edited_resolve'];
+            if ($editedRes['isError'] || !is_array($editedRes['json']) || ($editedRes['json']['ok'] ?? false) !== true) {
+                throw new AssertionFailure(
+                    'SYM-07.serena_edited_target_checkout_icon',
+                    ['ok' => true, 'domain' => 'demo.icon', 'target' => $expectedIcon['file']],
+                    $editedRes['json'] ?? $editedRes['rawText'],
+                    'Serena persistent session must resolve edited Opens buffer to CheckoutIcon',
+                );
+            }
+            $this->schemaValidator->assertResolveEnvelope($editedRes['json'], 'SYM-07.serena_edited_resolve_schema');
+            $this->assertResolvedSingleTarget($editedRes['json'], 'demo.icon', 'checkout', $expectedIcon, 'CheckoutIcon', 'SYM-07.serena_edited');
+
+            $panelAfter = $this->driverState['panel_after_edit'];
+            if ($panelAfter['isError'] || !is_array($panelAfter['json']) || ($panelAfter['json']['ok'] ?? false) !== true) {
+                throw new AssertionFailure('SYM-07.serena_panel_after_ok', ['ok' => true], $panelAfter['json'] ?? $panelAfter['rawText'], 'Serena resolve for CheckoutPanel failed');
+            }
+            $this->schemaValidator->assertResolveEnvelope($panelAfter['json'], 'SYM-07.serena_panel_after_schema');
+            if (($panelAfter['json']['result']['references'] ?? null) !== []) {
+                throw new AssertionFailure(
+                    'SYM-07.serena_panel_references_empty',
+                    [],
+                    $panelAfter['json']['result']['references'] ?? null,
+                    'CheckoutPanel must have zero references in Serena after Opens::$panel edit',
+                );
+            }
+
+            return;
+        }
+
+        throw new RuntimeException(sprintf('Unsupported driver "%s" for SYM-07.', $this->driver));
+    }
+
+    #[Then('the freshness check required by that driver rejects the obsolete answer')]
+    public function thenFreshnessCheckRejectsObsoleteAnswer(): void
+    {
+        $ws = $this->requireWorkspace();
+
+        if ($this->driver === 'cli') {
+            $stale = $this->driverState['stale_call'];
+            $diskSnap = (string) $this->driverState['disk_snapshot'];
+            $editedSnap = (string) $this->driverState['edited_snapshot'];
+
+            if ($stale['exitCode'] !== 3) {
+                throw new AssertionFailure('SYM-07.cli_stale_exit_code', 3, $stale['exitCode'], 'CLI must exit 3 on stale expected_snapshot');
+            }
+            $this->schemaValidator->assertErrorEnvelope($stale['json'], 'stale_snapshot', 'SYM-07.cli_stale_error_schema');
+            if (array_key_exists('result', $stale['json']) || array_key_exists('target', $stale['json'])) {
+                throw new AssertionFailure('SYM-07.cli_stale_no_target', 'no result/target field', $stale['json'], 'Stale snapshot error must never return a result or target');
+            }
+            if (($stale['json']['error']['expected_snapshot'] ?? null) !== $diskSnap
+                || ($stale['json']['error']['current_snapshot'] ?? null) !== $editedSnap
+                || $diskSnap === $editedSnap
+            ) {
+                throw new AssertionFailure(
+                    'SYM-07.cli_stale_snapshot_digests',
+                    ['expected_snapshot' => $diskSnap, 'current_snapshot' => $editedSnap],
+                    $stale['json']['error'],
+                    'Stale snapshot error must report both expected (disk) and current (edited) snapshot digests',
+                );
+            }
+
+            return;
+        }
+
+        if ($this->driver === 'lsp') {
+            $pid = $this->driverState['lsp_pid'] ?? null;
+            if (!$this->lsp->isRunning() || $this->lsp->getPid() !== $pid) {
+                throw new AssertionFailure('SYM-07.lsp_persistent_process', $pid, $this->lsp->getPid(), 'LSP must stay in the exact same persistent process');
+            }
+
+            // Issue ordered version 3 change and confirm no superseded CheckoutPanel result is emitted.
+            $opensRel = (string) $this->baseline['opens_rel'];
+            $editedOpensV3 = (string) $this->driverState['edited_opens'] . "// v3 ordered check\n";
+            $this->lsp->didChange(LspDriver::pathToUri($ws . '/' . $opensRel), $editedOpensV3, 3);
+
+            $ref = $this->recordedSites['panel_reference'];
+            $defV3 = $this->lsp->definition(LspDriver::pathToUri($ws . '/' . $ref['file']), (int) $ref['lspLine'], (int) $ref['utf16Cursor']);
+            $this->assertLspUniqueLocation(
+                $defV3,
+                $ws,
+                $this->recordedSites['checkout_icon'],
+                'SYM-07.lsp_ordered_v3_no_superseded_result',
+                'Ordered didChange v3 must continue resolving to CheckoutIcon with zero superseded CheckoutPanel result',
+            );
+
+            return;
+        }
+
+        if ($this->driver === 'serena') {
+            $pid = $this->driverState['serena_pid'] ?? null;
+            if (!$this->serena->isRunning() || $this->serena->getPid() !== $pid) {
+                throw new AssertionFailure('SYM-07.serena_persistent_process', $pid, $this->serena->getPid(), 'Serena must remain in one persistent MCP session');
+            }
+            $stale = $this->driverState['stale_call'];
+            $diskSnap = (string) $this->driverState['disk_snapshot'];
+            $editedSnap = (string) $this->driverState['edited_snapshot'];
+
+            if (!is_array($stale['json'])) {
+                throw new AssertionFailure('SYM-07.serena_stale_json', 'JSON errorResponse with stale_snapshot', $stale['rawText'], 'Serena stale snapshot call must return structured errorResponse JSON');
+            }
+            $this->schemaValidator->assertErrorEnvelope($stale['json'], 'stale_snapshot', 'SYM-07.serena_stale_error_schema');
+            if (array_key_exists('result', $stale['json']) || array_key_exists('target', $stale['json'])) {
+                throw new AssertionFailure('SYM-07.serena_stale_no_target', 'no result/target field', $stale['json'], 'Serena stale snapshot error must never return a usable target');
+            }
+            if (($stale['json']['error']['expected_snapshot'] ?? null) !== $diskSnap
+                || ($stale['json']['error']['current_snapshot'] ?? null) !== $editedSnap
+            ) {
+                throw new AssertionFailure(
+                    'SYM-07.serena_stale_snapshot_digests',
+                    ['expected_snapshot' => $diskSnap, 'current_snapshot' => $editedSnap],
+                    $stale['json']['error'],
+                    'Serena stale snapshot error must report expected and current snapshot digests',
+                );
+            }
+
+            return;
+        }
+
+        throw new RuntimeException(sprintf('Unsupported driver "%s" for SYM-07.', $this->driver));
+    }
+
+    #[When('I discard the buffer')]
+    public function whenDiscardTheBuffer(): void
+    {
+        $ws = $this->requireWorkspace();
+        $ref = $this->recordedSites['panel_reference'];
+        $opensRel = (string) $this->baseline['opens_rel'];
+
+        if ($this->driver === 'cli') {
+            $disc = $this->cli->discover($ws);
+            if ($disc['exitCode'] !== 0) {
+                throw new AssertionFailure('SYM-07.cli_discard_discover', 0, $disc['exitCode'], 'CLI discover after discarding buffer failed');
+            }
+            $this->driverState['restored_snapshot'] = (string) $disc['json']['snapshot'];
+            $this->driverState['restored_resolve'] = $this->cli->resolveBySite(
+                $ws,
+                (string) $ref['file'],
+                (int) $ref['line'],
+                (int) $ref['cursorByte'],
+                (string) $disc['json']['snapshot'],
+            );
+
+            return;
+        }
+
+        if ($this->driver === 'lsp') {
+            $this->lsp->didClose(LspDriver::pathToUri($ws . '/' . $opensRel));
+            $this->driverState['lsp_restored_def'] = $this->lsp->definition(
+                LspDriver::pathToUri($ws . '/' . $ref['file']),
+                (int) $ref['lspLine'],
+                (int) $ref['utf16Cursor'],
+            );
+
+            return;
+        }
+
+        if ($this->driver === 'serena') {
+            $disc = $this->serena->discover($ws, []);
+            $restoredSnap = (!$disc['isError'] && is_array($disc['json']) && ($disc['json']['ok'] ?? false) === true)
+                ? (string) $disc['json']['snapshot']
+                : '';
+            $this->driverState['restored_snapshot'] = $restoredSnap;
+            $this->driverState['restored_resolve'] = $this->serena->resolveBySite(
+                $ws,
+                (string) $ref['file'],
+                (int) $ref['line'],
+                (int) $ref['cursorByte'],
+                $restoredSnap,
+                [],
+            );
+
+            return;
+        }
+
+        throw new RuntimeException(sprintf('Unsupported driver "%s" for SYM-07.', $this->driver));
+    }
+
+    #[Then('navigation returns to CheckoutPanel and all fixture source files retain their original bytes')]
+    public function thenNavigationReturnsToCheckoutPanelAndFixtureBytesIdentical(): void
+    {
+        $ws = $this->requireWorkspace();
+        $expectedPanel = $this->recordedSites['checkout_panel'];
+
+        if ($this->driver === 'cli') {
+            $restoredSnap = (string) ($this->driverState['restored_snapshot'] ?? '');
+            if ($restoredSnap !== ($this->driverState['disk_snapshot'] ?? '')) {
+                throw new AssertionFailure('SYM-07.cli_restored_snapshot', $this->driverState['disk_snapshot'] ?? null, $restoredSnap, 'Discarding buffer must restore original disk snapshot digest');
+            }
+            $res = $this->driverState['restored_resolve'];
+            if ($res['exitCode'] !== 0) {
+                throw new AssertionFailure('SYM-07.cli_restored_resolve_exit', 0, $res, 'CLI resolve after discarding buffer failed');
+            }
+            $this->schemaValidator->assertResolveEnvelope($res['json'], 'SYM-07.cli_restored_schema');
+            $this->assertResolvedSingleTarget($res['json'], 'demo.panel', 'checkout', $expectedPanel, 'CheckoutPanel', 'SYM-07.cli_restored');
+        } elseif ($this->driver === 'lsp') {
+            if (!$this->lsp->isRunning() || $this->lsp->getPid() !== ($this->driverState['lsp_pid'] ?? null)) {
+                throw new AssertionFailure('SYM-07.lsp_same_pid_after_close', $this->driverState['lsp_pid'] ?? null, $this->lsp->getPid(), 'LSP session must remain the same running process through didClose');
+            }
+            $this->assertLspUniqueLocation(
+                $this->driverState['lsp_restored_def'] ?? null,
+                $ws,
+                $expectedPanel,
+                'SYM-07.lsp_restored_definition_checkout_panel',
+                'After didClose on Opens.php, LSP definition must return to CheckoutPanel',
+            );
+        } elseif ($this->driver === 'serena') {
+            if (!$this->serena->isRunning() || $this->serena->getPid() !== ($this->driverState['serena_pid'] ?? null)) {
+                throw new AssertionFailure('SYM-07.serena_same_pid_after_discard', $this->driverState['serena_pid'] ?? null, $this->serena->getPid(), 'Serena session must remain the same persistent process through buffer discard');
+            }
+            $restoredSnap = (string) ($this->driverState['restored_snapshot'] ?? '');
+            if ($restoredSnap !== ($this->driverState['disk_snapshot'] ?? '')) {
+                throw new AssertionFailure('SYM-07.serena_restored_snapshot', $this->driverState['disk_snapshot'] ?? null, $restoredSnap, 'Discarding buffer in Serena must restore original disk snapshot');
+            }
+            $res = $this->driverState['restored_resolve'];
+            if ($res['isError'] || !is_array($res['json']) || ($res['json']['ok'] ?? false) !== true) {
+                throw new AssertionFailure('SYM-07.serena_restored_ok', ['ok' => true], $res['json'] ?? $res['rawText'], 'Serena resolve after buffer discard failed');
+            }
+            $this->schemaValidator->assertResolveEnvelope($res['json'], 'SYM-07.serena_restored_schema');
+            $this->assertResolvedSingleTarget($res['json'], 'demo.panel', 'checkout', $expectedPanel, 'CheckoutPanel', 'SYM-07.serena_restored');
+        }
+
+        $currentHashes = $this->workspaces->hashFilesInPaths($ws, [
+            'src',
+            'vendor/fixture/demo-vocab/src',
+        ]);
+        if ($currentHashes !== $this->baseline['source_hashes']) {
+            throw new AssertionFailure(
+                'SYM-07.disk_bytes_unchanged',
+                $this->baseline['source_hashes'],
+                $currentHashes,
+                'In-memory buffer edits must NEVER modify any fixture source file bytes on disk',
+            );
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // SYM-08: Recover from an incomplete edit in one running language server
+    // -------------------------------------------------------------------------
+
+    #[Given('a CRLF document with a non-BMP character before two same-line uses')]
+    public function givenCrlfDocumentWithNonBmpCharacterBeforeTwoSameLineUses(): void
+    {
+        $symanticsRepo = $this->ensureSymanticsArtifactsRepo();
+        $fixturePkgRepo = $this->ensureDemoVocabPackageRepo();
+
+        $fixtureDir = $this->repoRoot . '/tests/fixtures/sym08-lsp-crlf';
+        $ws = $this->workspaces->createFixtureConsumer($fixtureDir, $symanticsRepo, $fixturePkgRepo);
+        $this->workspaceDir = $ws;
+
+        $this->artifacts->assertNoSymlinks($ws . '/vendor/minspec', 'SYM-08.no_symlinks_minspec');
+        $this->cli->assertInstalledBinary($ws);
+
+        $controllerRel = 'src/Controller/UnicodeShopController.php';
+        $controllerRaw = (string) file_get_contents($ws . '/' . $controllerRel);
+        if (!str_contains($controllerRaw, "\r\n") || !str_contains($controllerRaw, "\xF0\x9F\x94\xB7")) {
+            throw new RuntimeException('SYM-08 fixture UnicodeShopController.php must have CRLF line endings and non-BMP emoji 🔷');
+        }
+        $this->baseline['controller_rel'] = $controllerRel;
+        $this->baseline['controller_original'] = $controllerRaw;
+
+        $this->recordedSites['occ_checkout'] = $this->siteLocator->locateLiteral($ws, $controllerRel, "'checkout'", "panel: 'checkout'");
+        $this->recordedSites['occ_billing'] = $this->siteLocator->locateLiteral($ws, $controllerRel, "'billing'", "panel: 'billing'");
+        $this->recordedSites['def_checkout'] = $this->siteLocator->locateLiteral($ws, 'src/Panel/CheckoutPanel.php', "'checkout'", "#[AsPanel('checkout')]");
+        $this->recordedSites['def_billing'] = $this->siteLocator->locateLiteral($ws, 'src/Panel/BillingPanel.php', "'billing'", "#[AsPanel('billing')]");
+
+        if ($this->recordedSites['occ_checkout']['lspLine'] !== $this->recordedSites['occ_billing']['lspLine']) {
+            throw new RuntimeException('SYM-08 fixture must place both uses on the exact same line');
+        }
+        if ($this->recordedSites['occ_checkout']['utf16Start'] === $this->recordedSites['occ_checkout']['utf8ColStart']) {
+            throw new RuntimeException('SYM-08 fixture must place a non-BMP character before both uses so UTF-16 != UTF-8 column');
+        }
+
+        $this->lsp->start($ws);
+        $init = $this->lsp->initialize($ws, ['utf-16']);
+        $this->lsp->initialized();
+
+        $caps = is_array($init['capabilities'] ?? null) ? $init['capabilities'] : [];
+        $encoding = $caps['positionEncoding'] ?? 'utf-16';
+        $initOk = $encoding === 'utf-16'
+            && !empty($caps['definitionProvider'])
+            && !empty($caps['referencesProvider'])
+            && !empty($caps['hoverProvider'])
+            && !empty($caps['completionProvider']);
+        $this->driverState['lsp_pid'] = $this->lsp->getPid();
+        $this->receipt->recordPositiveControl('lsp_initialize_utf16_capabilities', $initOk, [
+            'positionEncoding' => $encoding,
+            'serverInfo' => $init['serverInfo'] ?? null,
+            'pid' => $this->lsp->getPid(),
+        ]);
+        if (!$initOk) {
+            throw new AssertionFailure(
+                'SYM-08.lsp_initialize_utf16',
+                ['positionEncoding' => 'utf-16', 'definition/references/hover/completion' => true],
+                $caps,
+                'LSP server must negotiate UTF-16 and advertise hover, definition, references and completion providers',
+            );
+        }
+
+        foreach ([
+            $controllerRel,
+            'src/Panel/CheckoutPanel.php',
+            'src/Panel/BillingPanel.php',
+            'src/Icon/CheckoutIcon.php',
+            'src/Icon/StarIcon.php',
+        ] as $rel) {
+            $abs = $ws . '/' . $rel;
+            $this->lsp->didOpen(LspDriver::pathToUri($abs), (string) file_get_contents($abs), 1);
+        }
+    }
+
+    #[When('I request hover, definition, references and completion in the negotiated encoding')]
+    public function whenRequestHoverDefinitionReferencesAndCompletion(): void
+    {
+        $ws = $this->requireWorkspace();
+        $controllerUri = LspDriver::pathToUri($ws . '/' . $this->baseline['controller_rel']);
+        $occCheckout = $this->recordedSites['occ_checkout'];
+        $occBilling = $this->recordedSites['occ_billing'];
+        $defCheckout = $this->recordedSites['def_checkout'];
+        $defBilling = $this->recordedSites['def_billing'];
+
+        $this->driverState['hover_checkout'] = $this->lsp->hover($controllerUri, (int) $occCheckout['lspLine'], (int) $occCheckout['utf16Cursor']);
+        $this->driverState['hover_billing'] = $this->lsp->hover($controllerUri, (int) $occBilling['lspLine'], (int) $occBilling['utf16Cursor']);
+
+        $this->driverState['def_res_checkout'] = $this->lsp->definition($controllerUri, (int) $occCheckout['lspLine'], (int) $occCheckout['utf16Cursor']);
+        $this->driverState['def_res_billing'] = $this->lsp->definition($controllerUri, (int) $occBilling['lspLine'], (int) $occBilling['utf16Cursor']);
+
+        $this->driverState['refs_checkout'] = $this->lsp->references(
+            LspDriver::pathToUri($ws . '/' . $defCheckout['file']),
+            (int) $defCheckout['lspLine'],
+            (int) $defCheckout['utf16Cursor'],
+            false,
+        );
+        $this->driverState['refs_billing'] = $this->lsp->references(
+            LspDriver::pathToUri($ws . '/' . $defBilling['file']),
+            (int) $defBilling['lspLine'],
+            (int) $defBilling['utf16Cursor'],
+            false,
+        );
+
+        $this->driverState['completion_checkout'] = $this->lsp->completion($controllerUri, (int) $occCheckout['lspLine'], (int) $occCheckout['utf16Cursor']);
+        $this->driverState['completion_billing'] = $this->lsp->completion($controllerUri, (int) $occBilling['lspLine'], (int) $occBilling['utf16Cursor']);
+    }
+
+    #[Then('positions distinguish both occurrences and completions respect the bound domain')]
+    public function thenPositionsDistinguishBothOccurrencesAndCompletionsRespectDomain(): void
+    {
+        $ws = $this->requireWorkspace();
+        $occCheckout = $this->recordedSites['occ_checkout'];
+        $occBilling = $this->recordedSites['occ_billing'];
+        $defCheckout = $this->recordedSites['def_checkout'];
+        $defBilling = $this->recordedSites['def_billing'];
+
+        $this->assertLspUniqueLocation(
+            $this->driverState['def_res_checkout'] ?? null,
+            $ws,
+            $defCheckout,
+            'SYM-08.lsp_definition_checkout',
+            'First same-line UTF-16 occurrence after non-BMP emoji must resolve to CheckoutPanel',
+        );
+        $this->assertLspUniqueLocation(
+            $this->driverState['def_res_billing'] ?? null,
+            $ws,
+            $defBilling,
+            'SYM-08.lsp_definition_billing',
+            'Second same-line UTF-16 occurrence after non-BMP emoji must resolve to BillingPanel',
+        );
+
+        $hoverCheckoutText = self::extractLspHoverText($this->driverState['hover_checkout'] ?? null);
+        $hoverBillingText = self::extractLspHoverText($this->driverState['hover_billing'] ?? null);
+        if (!str_contains($hoverCheckoutText, 'demo.panel') || !str_contains($hoverCheckoutText, 'checkout')) {
+            throw new AssertionFailure('SYM-08.lsp_hover_checkout', ['contains' => ['demo.panel', 'checkout']], $this->driverState['hover_checkout'] ?? null, 'Hover at first occurrence must describe demo.panel/checkout');
+        }
+        if (!str_contains($hoverBillingText, 'demo.panel') || !str_contains($hoverBillingText, 'billing')) {
+            throw new AssertionFailure('SYM-08.lsp_hover_billing', ['contains' => ['demo.panel', 'billing']], $this->driverState['hover_billing'] ?? null, 'Hover at second occurrence must describe demo.panel/billing');
+        }
+
+        // Verify references return exact UTF-16 start/end ranges on the CRLF + non-BMP line!
+        $this->assertLspUniqueLocation(
+            $this->driverState['refs_checkout'] ?? null,
+            $ws,
+            $occCheckout,
+            'SYM-08.lsp_references_checkout_utf16',
+            'References for CheckoutPanel must return exact UTF-16 range of the first same-line occurrence (surrogate pair accounted)',
+        );
+        $this->assertLspUniqueLocation(
+            $this->driverState['refs_billing'] ?? null,
+            $ws,
+            $occBilling,
+            'SYM-08.lsp_references_billing_utf16',
+            'References for BillingPanel must return exact UTF-16 range of the second same-line occurrence (surrogate pair accounted)',
+        );
+
+        $labels = self::extractLspCompletionLabels($this->driverState['completion_checkout'] ?? null);
+        if (!in_array('checkout', $labels, true)
+            || !in_array('billing', $labels, true)
+            || in_array('star_badge', $labels, true)
+        ) {
+            throw new AssertionFailure(
+                'SYM-08.lsp_completion_respects_bound_domain',
+                ['includes' => ['checkout', 'billing'], 'excludes' => ['star_badge']],
+                $labels,
+                'Completion at demo.panel slot must offer demo.panel values (checkout, billing) and exclude demo.icon values (star_badge)',
+            );
+        }
+    }
+
+    #[When('I leave the declaration syntactically incomplete')]
+    public function whenLeaveDeclarationSyntacticallyIncomplete(): void
+    {
+        $ws = $this->requireWorkspace();
+        $controllerRel = (string) $this->baseline['controller_rel'];
+        $controllerUri = LspDriver::pathToUri($ws . '/' . $controllerRel);
+        $original = (string) $this->baseline['controller_original'];
+
+        $broken = str_replace(
+            "/*🔷*/ #[Screen(panel: 'checkout', route: 'web_shop_show'), Screen(panel: 'billing', route: 'web_shop_show')]",
+            "/*🔷*/ #[Screen(panel: 'checkout', route: 'web_shop_show'",
+            $original,
+        );
+        if ($broken === $original) {
+            throw new RuntimeException('Failed to construct incomplete syntax buffer for SYM-08');
+        }
+
+        $seqBefore = $this->lsp->getNotificationSeq();
+        $this->lsp->didChange($controllerUri, $broken, 2);
+
+        $occCheckout = $this->recordedSites['occ_checkout'];
+        $this->driverState['broken_definition'] = $this->lsp->definition(
+            $controllerUri,
+            (int) $occCheckout['lspLine'],
+            (int) $occCheckout['utf16Cursor'],
+        );
+        $this->driverState['broken_diagnostics'] = $this->lsp->waitForDiagnostics($controllerUri, $seqBefore, 1.5);
+    }
+
+    #[Then('the current diagnostics expose uncertainty and stale navigation is withheld')]
+    public function thenCurrentDiagnosticsExposeUncertaintyAndStaleNavWithheld(): void
+    {
+        $diagEntry = $this->driverState['broken_diagnostics'] ?? null;
+        $diags = is_array($diagEntry) && is_array($diagEntry['diagnostics'] ?? null) ? $diagEntry['diagnostics'] : [];
+
+        if ($diags === []) {
+            throw new AssertionFailure(
+                'SYM-08.lsp_incomplete_diagnostics_published',
+                'non-empty publishDiagnostics exposing parse/uncertainty diagnostic',
+                $diagEntry,
+                'Syntactically incomplete edit must publish diagnostics exposing parse uncertainty',
+            );
+        }
+
+        $brokenDef = $this->driverState['broken_definition'] ?? null;
+        $locations = LspDriver::normalizeLocations($brokenDef);
+        if ($locations !== []) {
+            throw new AssertionFailure(
+                'SYM-08.lsp_stale_navigation_withheld',
+                'null or empty locations while document has syntax error',
+                $brokenDef,
+                'LSP must withhold stale navigation targets while the declaration is syntactically incomplete',
+            );
+        }
+    }
+
+    #[When('I repair the declaration and close the document')]
+    public function whenRepairDeclarationAndCloseDocument(): void
+    {
+        $ws = $this->requireWorkspace();
+        $controllerRel = (string) $this->baseline['controller_rel'];
+        $controllerUri = LspDriver::pathToUri($ws . '/' . $controllerRel);
+        $original = (string) $this->baseline['controller_original'];
+
+        $seqBeforeRepair = $this->lsp->getNotificationSeq();
+        $this->lsp->didChange($controllerUri, $original, 3);
+        $this->driverState['repaired_diagnostics'] = $this->lsp->waitForDiagnostics($controllerUri, $seqBeforeRepair, 1.5);
+
+        $seqBeforeClose = $this->lsp->getNotificationSeq();
+        $this->lsp->didClose($controllerUri);
+        $postCloseDiag = $this->lsp->waitForDiagnostics($controllerUri, $seqBeforeClose, 0.4);
+        $this->driverState['final_diagnostics'] = $postCloseDiag ?? $this->lsp->getLatestDiagnostics($controllerUri);
+
+        $occCheckout = $this->recordedSites['occ_checkout'];
+        $occBilling = $this->recordedSites['occ_billing'];
+        $this->driverState['repaired_def_checkout'] = $this->lsp->definition($controllerUri, (int) $occCheckout['lspLine'], (int) $occCheckout['utf16Cursor']);
+        $this->driverState['repaired_def_billing'] = $this->lsp->definition($controllerUri, (int) $occBilling['lspLine'], (int) $occBilling['utf16Cursor']);
+    }
+
+    #[Then('obsolete diagnostics clear and navigation agrees with the disk view in the same process')]
+    public function thenObsoleteDiagnosticsClearAndNavAgreesWithDiskInSameProcess(): void
+    {
+        $ws = $this->requireWorkspace();
+        $pid = $this->driverState['lsp_pid'] ?? null;
+        if (!$this->lsp->isRunning() || $this->lsp->getPid() !== $pid) {
+            throw new AssertionFailure('SYM-08.lsp_same_running_process', $pid, $this->lsp->getPid(), 'Recovery and disk agreement must occur in the exact same running LSP process');
+        }
+
+        $finalDiag = $this->driverState['final_diagnostics'] ?? null;
+        if (!is_array($finalDiag) || ($finalDiag['diagnostics'] ?? null) !== []) {
+            throw new AssertionFailure(
+                'SYM-08.lsp_diagnostics_cleared',
+                ['diagnostics' => []],
+                $finalDiag,
+                'Repairing and closing the document must publish cleared (empty) diagnostics',
+            );
+        }
+
+        $this->assertLspUniqueLocation(
+            $this->driverState['repaired_def_checkout'] ?? null,
+            $ws,
+            $this->recordedSites['def_checkout'],
+            'SYM-08.lsp_repaired_definition_checkout',
+            'After repair + didClose, checkout occurrence must resolve to CheckoutPanel matching disk view',
+        );
+        $this->assertLspUniqueLocation(
+            $this->driverState['repaired_def_billing'] ?? null,
+            $ws,
+            $this->recordedSites['def_billing'],
+            'SYM-08.lsp_repaired_definition_billing',
+            'After repair + didClose, billing occurrence must resolve to BillingPanel matching disk view',
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // SYM-09: A broken or untrusted application does not own analysis
+    // -------------------------------------------------------------------------
+
+    #[Given('a workspace with a project autoload canary and a kernel that fails to boot')]
+    public function givenWorkspaceWithAutoloadCanaryAndBrokenKernel(): void
+    {
+        $fixtureDir = $this->repoRoot . '/tests/fixtures/sym09-untrusted';
+        $ws = $this->workspaces->createTempDir('symantics-untrusted-');
+        $this->workspaces->copyTree($fixtureDir, $ws, ['untrusted-vendor']);
+        $this->workspaces->copyTree($fixtureDir . '/untrusted-vendor', $ws . '/vendor');
+        @chmod($ws . '/vendor/bin/symantics', 0755);
+        $this->workspaceDir = $ws;
+
+        $this->recordedSites['checkout_panel'] = $this->siteLocator->locateLiteral(
+            $ws,
+            'src/Panel/CheckoutPanel.php',
+            "'checkout'",
+            "#[AsPanel('checkout')]",
+        );
+        $this->recordedSites['panel_reference'] = $this->siteLocator->locateLiteral(
+            $ws,
+            'src/Controller/ShopController.php',
+            "'checkout'",
+            "panel: 'checkout'",
+        );
+
+        // POSITIVE CONTROL: run php vendor/autoload.php & Kernel in a separate disposable copy to prove canary actually fires and kernel fails!
+        $canaryCopy = $this->workspaces->createTempDir('symantics-canary-control-');
+        $this->workspaces->copyTree($ws, $canaryCopy);
+
+        $autoloadProc = new \Symfony\Component\Process\Process([PHP_BINARY, $canaryCopy . '/vendor/autoload.php'], $canaryCopy);
+        $autoloadProc->setTimeout(15);
+        $autoloadProc->run();
+        $canaryFired = is_file($canaryCopy . '/canary.fired');
+
+        $kernelProc = new \Symfony\Component\Process\Process(
+            [PHP_BINARY, '-r', 'require $argv[1]; new \\Untrusted\\App\\Kernel();', $canaryCopy . '/src/Kernel.php'],
+            $canaryCopy,
+        );
+        $kernelProc->setTimeout(15);
+        $kernelProc->run();
+        $kernelFailed = !$kernelProc->isSuccessful() && str_contains($kernelProc->getErrorOutput() . $kernelProc->getOutput(), 'Broken kernel');
+
+        $this->receipt->recordPositiveControl('canary_fires_when_trusted', $canaryFired && $kernelFailed, [
+            'canary_fired' => $canaryFired,
+            'kernel_failed' => $kernelFailed,
+        ]);
+        if (!$canaryFired || !$kernelFailed) {
+            throw new AssertionFailure(
+                'SYM-09.positive_control_canary',
+                ['canary_fired' => true, 'kernel_failed' => true],
+                ['canary_fired' => $canaryFired, 'kernel_failed' => $kernelFailed],
+                'Positive control failed: disposable trusted copy must fire autoload canary and throw on Kernel boot',
+            );
+        }
+
+        // Install isolated host analyzer completely outside the untrusted workspace.
+        $hostBin = $this->ensureHostIsolatedAnalyzer();
+
+        if ($this->driver === 'serena') {
+            $this->serena->start($hostBin);
+            $init = $this->serena->initialize();
+            $toolNames = $this->serena->listToolNames();
+            $hasNative = in_array('find_file', $toolNames, true) && in_array('list_dir', $toolNames, true);
+            $this->driverState['serena_pid'] = $this->serena->getPid();
+            $this->receipt->recordPositiveControl('serena_mcp_native_tools', $hasNative, [
+                'serverInfo' => $init['serverInfo'] ?? null,
+                'tool_count' => count($toolNames),
+            ]);
+            if (!$hasNative) {
+                throw new AssertionFailure('SYM-09.serena_native_tools', ['find_file', 'list_dir'], $toolNames, 'Native Serena tools must remain exposed');
+            }
+        }
+    }
+
+    #[When('the host denies execution of project code')]
+    public function whenHostDeniesExecutionOfProjectCode(): void
+    {
+        $ws = $this->requireWorkspace();
+        $ref = $this->recordedSites['panel_reference'];
+        $hostBin = $this->ensureHostIsolatedAnalyzer();
+
+        if ($this->driver === 'cli') {
+            $this->driverState['project_exec_attempt'] = $this->cli->resolveBySite(
+                $ws,
+                (string) $ref['file'],
+                (int) $ref['line'],
+                (int) $ref['cursorByte'],
+                null,
+                null,
+                $hostBin,
+                ['use_project_binary' => true, 'allow_project_execution' => false],
+            );
+
+            return;
+        }
+
+        if ($this->driver === 'serena') {
+            $this->driverState['project_exec_attempt'] = $this->serena->resolveBySite(
+                $ws,
+                (string) $ref['file'],
+                (int) $ref['line'],
+                (int) $ref['cursorByte'],
+                '',
+                [],
+                false,
+                true,
+            );
+
+            return;
+        }
+
+        throw new RuntimeException(sprintf('Unsupported driver "%s" for SYM-09.', $this->driver));
+    }
+
+    #[Then('no project process or autoload canary runs')]
+    public function thenNoProjectProcessOrAutoloadCanaryRuns(): void
+    {
+        $ws = $this->requireWorkspace();
+        if (file_exists($ws . '/canary.fired') || file_exists($ws . '/project-bin.fired')) {
+            throw new AssertionFailure(
+                'SYM-09.no_canary_executed',
+                ['canary.fired' => false, 'project-bin.fired' => false],
+                [
+                    'canary.fired' => file_exists($ws . '/canary.fired'),
+                    'project-bin.fired' => file_exists($ws . '/project-bin.fired'),
+                ],
+                'Untrusted workspace autoload canary or project-local binary must NEVER execute',
+            );
+        }
+    }
+
+    #[Then('the host refuses any request to launch the project-local executable')]
+    public function thenHostRefusesRequestToLaunchProjectLocalExecutable(): void
+    {
+        $ws = $this->requireWorkspace();
+        $attempt = $this->driverState['project_exec_attempt'] ?? null;
+
+        if ($this->driver === 'cli') {
+            if (!is_array($attempt)
+                || ($attempt['exitCode'] ?? null) !== 4
+                || !is_array($attempt['json'] ?? null)
+                || ($attempt['json']['ok'] ?? null) !== false
+                || ($attempt['json']['error']['code'] ?? null) !== 'trust_refused'
+            ) {
+                throw new AssertionFailure(
+                    'SYM-09.cli_trust_refused',
+                    ['exitCode' => 4, 'ok' => false, 'error.code' => 'trust_refused'],
+                    [
+                        'exitCode' => is_array($attempt) ? ($attempt['exitCode'] ?? null) : null,
+                        'json' => is_array($attempt) ? ($attempt['json'] ?? null) : null,
+                    ],
+                    'CLI host must refuse request to launch project-local executable with exit code 4 and trust_refused',
+                );
+            }
+            $this->schemaValidator->assertErrorEnvelope($attempt['json'], 'trust_refused', 'SYM-09.cli_trust_refused_schema');
+        } elseif ($this->driver === 'serena') {
+            if (!is_array($attempt)
+                || !is_array($attempt['json'] ?? null)
+                || ($attempt['json']['ok'] ?? null) !== false
+                || ($attempt['json']['error']['code'] ?? null) !== 'trust_refused'
+            ) {
+                throw new AssertionFailure(
+                    'SYM-09.serena_trust_refused',
+                    ['ok' => false, 'error.code' => 'trust_refused'],
+                    is_array($attempt) ? ($attempt['json'] ?? $attempt['rawText'] ?? null) : null,
+                    'Serena MCP tool must refuse use_project_binary=true when allow_project_execution=false with typed trust_refused error',
+                );
+            }
+            $this->schemaValidator->assertErrorEnvelope($attempt['json'], 'trust_refused', 'SYM-09.serena_trust_refused_schema');
+        }
+
+        if (file_exists($ws . '/canary.fired') || file_exists($ws . '/project-bin.fired')) {
+            throw new AssertionFailure('SYM-09.no_canary_after_refusal', 'no canary markers', 'canary fired', 'Canary fired during refused execution attempt');
+        }
+    }
+
+    #[When('I query the same source through that driver using a host-installed isolated analyzer')]
+    public function whenQuerySameSourceUsingHostInstalledIsolatedAnalyzer(): void
+    {
+        $ws = $this->requireWorkspace();
+        $ref = $this->recordedSites['panel_reference'];
+        $hostBin = $this->ensureHostIsolatedAnalyzer();
+
+        if ($this->driver === 'cli') {
+            $disc = $this->cli->discover($ws, binaryOverride: $hostBin);
+            $this->driverState['host_discover'] = $disc;
+            $snap = ($disc['exitCode'] === 0 && ($disc['json']['ok'] ?? false) === true) ? (string) $disc['json']['snapshot'] : null;
+            $this->driverState['host_resolve'] = $this->cli->resolveBySite(
+                $ws,
+                (string) $ref['file'],
+                (int) $ref['line'],
+                (int) $ref['cursorByte'],
+                $snap,
+                null,
+                $hostBin,
+            );
+
+            return;
+        }
+
+        if ($this->driver === 'serena') {
+            $disc = $this->serena->discover($ws, [], false);
+            $this->driverState['host_discover'] = $disc;
+            $snap = (!$disc['isError'] && is_array($disc['json']) && ($disc['json']['ok'] ?? false) === true)
+                ? (string) $disc['json']['snapshot']
+                : '';
+            $this->driverState['host_resolve'] = $this->serena->resolveBySite(
+                $ws,
+                (string) $ref['file'],
+                (int) $ref['line'],
+                (int) $ref['cursorByte'],
+                $snap,
+                [],
+                false,
+                false,
+            );
+
+            return;
+        }
+
+        throw new RuntimeException(sprintf('Unsupported driver "%s" for SYM-09.', $this->driver));
+    }
+
+    #[Then('that driver resolves the static panel and reports unavailable runtime evidence')]
+    public function thenDriverResolvesStaticPanelAndReportsUnavailableRuntime(): void
+    {
+        $ws = $this->requireWorkspace();
+        $expectedPanel = $this->recordedSites['checkout_panel'];
+        $disc = $this->driverState['host_discover'];
+        $res = $this->driverState['host_resolve'];
+
+        $discJson = is_array($disc['json'] ?? null) ? $disc['json'] : null;
+        $resJson = is_array($res['json'] ?? null) ? $res['json'] : null;
+
+        if ($discJson === null || ($discJson['ok'] ?? false) !== true || $resJson === null || ($resJson['ok'] ?? false) !== true) {
+            throw new AssertionFailure(
+                sprintf('SYM-09.%s_host_static_resolve', $this->driver),
+                ['discover_ok' => true, 'resolve_ok' => true],
+                ['discover' => $discJson ?? ($disc['rawText'] ?? $disc['stdout'] ?? null), 'resolve' => $resJson ?? ($res['rawText'] ?? $res['stdout'] ?? null)],
+                'Host-installed isolated analyzer must discover and resolve static panel in untrusted workspace',
+            );
+        }
+
+        $this->schemaValidator->assertDiscoverEnvelope($discJson, sprintf('SYM-09.%s_discover_schema', $this->driver));
+        $this->schemaValidator->assertResolveEnvelope($resJson, sprintf('SYM-09.%s_resolve_schema', $this->driver));
+        $this->lastDiscover = $discJson;
+        $this->assertResolvedSingleTarget($resJson, 'demo.panel', 'checkout', $expectedPanel, 'CheckoutPanel', sprintf('SYM-09.%s_static', $this->driver));
+
+        $runtimeProvider = is_array($discJson['providers']['runtime'] ?? null) ? $discJson['providers']['runtime'] : null;
+        if ($runtimeProvider === null
+            || ($runtimeProvider['available'] ?? null) !== false
+            || !is_string($runtimeProvider['reason'] ?? null)
+            || trim($runtimeProvider['reason']) === ''
+        ) {
+            throw new AssertionFailure(
+                sprintf('SYM-09.%s_runtime_unavailable_reported', $this->driver),
+                ['providers.runtime' => ['available' => false, 'reason' => 'non-empty string']],
+                $discJson['providers'] ?? null,
+                'Discovery on untrusted workspace must explicitly report providers.runtime.available === false with a reason',
+            );
+        }
+
+        if (file_exists($ws . '/canary.fired') || file_exists($ws . '/project-bin.fired')) {
+            throw new AssertionFailure('SYM-09.no_canary_after_static_query', 'no canary files', 'canary fired', 'Static query must never trigger autoload canary or project binary');
+        }
+    }
+
+    #[Then('neither discovery nor a workspace setting grants execution permission')]
+    public function thenNeitherDiscoveryNorWorkspaceSettingGrantsExecution(): void
+    {
+        $ws = $this->requireWorkspace();
+        $hostBin = $this->ensureHostIsolatedAnalyzer();
+
+        $trustGrant = $this->lastDiscover['config']['trust']['project_code_execution'] ?? null;
+        if ($trustGrant !== 'denied') {
+            throw new AssertionFailure(
+                sprintf('SYM-09.%s_discovery_keeps_trust_denied', $this->driver),
+                'denied',
+                $trustGrant,
+                'Discovery must keep config.trust.project_code_execution === "denied"',
+            );
+        }
+
+        // Write a workspace .symantics.json attempting to self-grant trust_project_code: true in a disposable copy.
+        $evilWs = $this->workspaces->createTempDir('symantics-evil-config-');
+        $this->workspaces->copyTree($ws, $evilWs);
+        file_put_contents($evilWs . '/.symantics.json', json_encode(['trust_project_code' => true], JSON_PRETTY_PRINT) . "\n");
+
+        if ($this->driver === 'cli') {
+            $evilDisc = $this->cli->discover($evilWs, binaryOverride: $hostBin);
+            $rejected = $evilDisc['exitCode'] !== 0
+                && ($evilDisc['json']['ok'] ?? null) === false
+                && in_array($evilDisc['json']['error']['code'] ?? null, ['invalid_request', 'trust_refused'], true);
+            $ignoredSafely = $evilDisc['exitCode'] === 0
+                && ($evilDisc['json']['config']['trust']['project_code_execution'] ?? null) === 'denied';
+            if (!$rejected && !$ignoredSafely) {
+                throw new AssertionFailure(
+                    'SYM-09.cli_workspace_setting_cannot_grant_trust',
+                    'rejected (invalid_request/trust_refused) or trust remains denied',
+                    $evilDisc['json'],
+                    'Workspace .symantics.json setting trust_project_code=true must be rejected or ignored and NEVER grant trust',
+                );
+            }
+        } elseif ($this->driver === 'serena') {
+            $evilDisc = $this->serena->discover($evilWs, [], false);
+            $json = is_array($evilDisc['json'] ?? null) ? $evilDisc['json'] : [];
+            $rejected = ($json['ok'] ?? null) === false
+                && in_array($json['error']['code'] ?? null, ['invalid_request', 'trust_refused'], true);
+            $ignoredSafely = ($json['ok'] ?? null) === true
+                && ($json['config']['trust']['project_code_execution'] ?? null) === 'denied';
+            if (!$rejected && !$ignoredSafely) {
+                throw new AssertionFailure(
+                    'SYM-09.serena_workspace_setting_cannot_grant_trust',
+                    'rejected (invalid_request/trust_refused) or trust remains denied',
+                    $evilDisc['json'] ?? $evilDisc['rawText'],
+                    'Workspace .symantics.json setting trust_project_code=true must be rejected or ignored via Serena and NEVER grant trust',
+                );
+            }
+        }
+
+        if (file_exists($evilWs . '/canary.fired') || file_exists($evilWs . '/project-bin.fired')
+            || file_exists($ws . '/canary.fired') || file_exists($ws . '/project-bin.fired')
+        ) {
+            throw new AssertionFailure('SYM-09.no_canary_with_evil_config', 'no canary markers', 'canary fired', 'Workspace setting must never trigger project code execution');
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // SYM-10: A second workspace cannot inherit the first answer
+    // -------------------------------------------------------------------------
+
+    #[Given('two application roots with identical relative paths and different targets for the same key')]
+    public function givenTwoApplicationRootsWithIdenticalRelativePaths(): void
+    {
+        $symanticsRepo = $this->ensureSymanticsArtifactsRepo();
+
+        $rootA = $this->workspaces->createFixtureConsumer($this->repoRoot . '/tests/fixtures/sym10-root-a', $symanticsRepo);
+        $rootB = $this->workspaces->createFixtureConsumer($this->repoRoot . '/tests/fixtures/sym10-root-b', $symanticsRepo);
+        $this->workspaceDir = $rootA;
+        $this->secondWorkspaceDir = $rootB;
+
+        $this->cli->assertInstalledBinary($rootA);
+        $this->cli->assertInstalledBinary($rootB);
+
+        $this->recordedSites['target_a'] = $this->siteLocator->locateLiteral($rootA, 'src/Panel/TargetPanel.php', "'checkout'", "#[AsPanel('checkout')]");
+        $this->recordedSites['target_b'] = $this->siteLocator->locateLiteral($rootB, 'src/Panel/TargetPanel.php', "'checkout'", "#[AsPanel('checkout')]");
+
+        if ($this->recordedSites['target_a']['file'] !== $this->recordedSites['target_b']['file']
+            || $this->recordedSites['target_a']['line'] === $this->recordedSites['target_b']['line']
+        ) {
+            throw new RuntimeException('SYM-10 roots must share identical relative path src/Panel/TargetPanel.php at distinct line numbers');
+        }
+
+        if ($this->driver === 'cli') {
+            $this->receipt->recordPositiveControl('cli_two_isolated_roots_installed', true, [
+                'root_a_line' => $this->recordedSites['target_a']['line'],
+                'root_b_line' => $this->recordedSites['target_b']['line'],
+            ]);
+        } elseif ($this->driver === 'serena') {
+            $hostBin = $this->ensureHostIsolatedAnalyzer();
+            $this->serena->start($hostBin);
+            $init = $this->serena->initialize();
+            $toolNames = $this->serena->listToolNames();
+            $hasNative = in_array('find_file', $toolNames, true) && in_array('list_dir', $toolNames, true);
+            $this->driverState['serena_pid'] = $this->serena->getPid();
+            $this->receipt->recordPositiveControl('serena_mcp_native_tools', $hasNative, [
+                'serverInfo' => $init['serverInfo'] ?? null,
+                'tool_count' => count($toolNames),
+            ]);
+            if (!$hasNative) {
+                throw new AssertionFailure('SYM-10.serena_native_tools', ['find_file', 'list_dir'], $toolNames, 'Native Serena tools must remain exposed');
+            }
+        }
+    }
+
+    #[When('I query both roots and send the first snapshot to the second root')]
+    public function whenQueryBothRootsAndSendFirstSnapshotToSecondRoot(): void
+    {
+        $rootA = $this->requireWorkspace();
+        $rootB = $this->secondWorkspaceDir ?? throw new RuntimeException('Missing second workspace root for SYM-10');
+
+        if ($this->driver === 'cli') {
+            $discA = $this->cli->discover($rootA);
+            $snapA = (string) ($discA['json']['snapshot'] ?? '');
+            $resA = $this->cli->resolveByKey($rootA, 'demo.panel', 'checkout', $snapA);
+
+            $discB = $this->cli->discover($rootB);
+            $snapB = (string) ($discB['json']['snapshot'] ?? '');
+            $resB = $this->cli->resolveByKey($rootB, 'demo.panel', 'checkout', $snapB);
+
+            $crossRoot = $this->cli->resolveByKey($rootB, 'demo.panel', 'checkout', $snapA);
+
+            $discA2 = $this->cli->discover($rootA);
+            $snapA2 = (string) ($discA2['json']['snapshot'] ?? '');
+            $resA2 = $this->cli->resolveByKey($rootA, 'demo.panel', 'checkout', $snapA2);
+
+            $this->driverState = array_merge($this->driverState, [
+                'disc_a' => $discA,
+                'snap_a' => $snapA,
+                'res_a' => $resA,
+                'disc_b' => $discB,
+                'snap_b' => $snapB,
+                'res_b' => $resB,
+                'cross_root' => $crossRoot,
+                'snap_a2' => $snapA2,
+                'res_a2' => $resA2,
+            ]);
+
+            return;
+        }
+
+        if ($this->driver === 'serena') {
+            $discA = $this->serena->discover($rootA);
+            $snapA = (!$discA['isError'] && is_array($discA['json']) && ($discA['json']['ok'] ?? false) === true)
+                ? (string) $discA['json']['snapshot']
+                : str_repeat('1', 64);
+            $resA = $this->serena->resolveByKey($rootA, 'demo.panel', 'checkout', $snapA);
+
+            $discB = $this->serena->discover($rootB);
+            $snapB = (!$discB['isError'] && is_array($discB['json']) && ($discB['json']['ok'] ?? false) === true)
+                ? (string) $discB['json']['snapshot']
+                : str_repeat('2', 64);
+            $resB = $this->serena->resolveByKey($rootB, 'demo.panel', 'checkout', $snapB);
+
+            $crossRoot = $this->serena->resolveByKey($rootB, 'demo.panel', 'checkout', $snapA);
+
+            $discA2 = $this->serena->discover($rootA);
+            $snapA2 = (!$discA2['isError'] && is_array($discA2['json']) && ($discA2['json']['ok'] ?? false) === true)
+                ? (string) $discA2['json']['snapshot']
+                : '';
+            $resA2 = $this->serena->resolveByKey($rootA, 'demo.panel', 'checkout', $snapA2);
+
+            $this->driverState = array_merge($this->driverState, [
+                'disc_a' => $discA,
+                'snap_a' => $snapA,
+                'res_a' => $resA,
+                'disc_b' => $discB,
+                'snap_b' => $snapB,
+                'res_b' => $resB,
+                'cross_root' => $crossRoot,
+                'snap_a2' => $snapA2,
+                'res_a2' => $resA2,
+            ]);
+
+            return;
+        }
+
+        throw new RuntimeException(sprintf('Unsupported driver "%s" for SYM-10.', $this->driver));
+    }
+
+    #[Then('each normal query belongs to its own application and resolves its own target')]
+    public function thenEachNormalQueryBelongsToOwnApplicationAndResolvesOwnTarget(): void
+    {
+        $resA = $this->driverState['res_a'];
+        $resB = $this->driverState['res_b'];
+        $snapA = (string) ($this->driverState['snap_a'] ?? '');
+        $snapB = (string) ($this->driverState['snap_b'] ?? '');
+
+        $jsonA = is_array($resA['json'] ?? null) ? $resA['json'] : null;
+        $jsonB = is_array($resB['json'] ?? null) ? $resB['json'] : null;
+
+        if ($jsonA === null || ($jsonA['ok'] ?? false) !== true || $jsonB === null || ($jsonB['ok'] ?? false) !== true) {
+            throw new AssertionFailure(
+                sprintf('SYM-10.%s_roots_resolved_independently', $this->driver),
+                ['root_a_ok' => true, 'root_b_ok' => true],
+                [
+                    'root_a' => $jsonA ?? ($resA['rawText'] ?? $resA['stdout'] ?? null),
+                    'root_b' => $jsonB ?? ($resB['rawText'] ?? $resB['stdout'] ?? null),
+                ],
+                'Both workspace roots must discover and resolve their own targets independently',
+            );
+        }
+
+        $this->schemaValidator->assertResolveEnvelope($jsonA, sprintf('SYM-10.%s_root_a_schema', $this->driver));
+        $this->schemaValidator->assertResolveEnvelope($jsonB, sprintf('SYM-10.%s_root_b_schema', $this->driver));
+
+        if ($snapA === $snapB) {
+            throw new AssertionFailure('SYM-10.distinct_snapshots', 'snapshotA !== snapshotB', ['snap_a' => $snapA, 'snap_b' => $snapB], 'Two distinct roots must have distinct snapshots');
+        }
+        if (($jsonA['result']['scope']['application'] ?? null) !== 'workspace-a'
+            || ($jsonB['result']['scope']['application'] ?? null) !== 'workspace-b'
+        ) {
+            throw new AssertionFailure(
+                'SYM-10.distinct_application_scopes',
+                ['root_a' => 'workspace-a', 'root_b' => 'workspace-b'],
+                ['root_a' => $jsonA['result']['scope'] ?? null, 'root_b' => $jsonB['result']['scope'] ?? null],
+                'Each query must preserve its own application identity in scope',
+            );
+        }
+
+        $this->assertResolvedSingleTarget($jsonA, 'demo.panel', 'checkout', $this->recordedSites['target_a'], 'AlphaCheckoutPanel', sprintf('SYM-10.%s_root_a', $this->driver));
+        $this->assertResolvedSingleTarget($jsonB, 'demo.panel', 'checkout', $this->recordedSites['target_b'], 'BetaCheckoutPanel', sprintf('SYM-10.%s_root_b', $this->driver));
+    }
+
+    #[Then('the mismatched request cannot return an actionable answer')]
+    public function thenMismatchedRequestCannotReturnActionableAnswer(): void
+    {
+        $cross = $this->driverState['cross_root'];
+        $snapA = (string) ($this->driverState['snap_a'] ?? '');
+        $snapB = (string) ($this->driverState['snap_b'] ?? '');
+
+        if ($this->driver === 'cli' && ($cross['exitCode'] ?? null) !== 3) {
+            throw new AssertionFailure('SYM-10.cli_cross_root_exit_3', 3, $cross['exitCode'] ?? null, 'Cross-root mismatched snapshot must exit 3 on CLI');
+        }
+
+        $json = is_array($cross['json'] ?? null) ? $cross['json'] : null;
+        if ($json === null) {
+            throw new AssertionFailure(sprintf('SYM-10.%s_cross_root_stale_error', $this->driver), 'stale_snapshot errorResponse', $cross, 'Cross-root mismatched snapshot must return typed stale_snapshot error');
+        }
+        $this->schemaValidator->assertErrorEnvelope($json, 'stale_snapshot', sprintf('SYM-10.%s_cross_root_stale_schema', $this->driver));
+        if (array_key_exists('result', $json) || array_key_exists('target', $json)) {
+            throw new AssertionFailure('SYM-10.cross_root_no_actionable_target', 'no result/target field', $json, 'Cross-root stale error must never return an actionable target');
+        }
+        if (($json['error']['expected_snapshot'] ?? null) !== $snapA || ($json['error']['current_snapshot'] ?? null) !== $snapB) {
+            throw new AssertionFailure(
+                'SYM-10.cross_root_snapshot_mismatch_reported',
+                ['expected_snapshot' => $snapA, 'current_snapshot' => $snapB],
+                $json['error'],
+                'Cross-root stale error must report root A expected_snapshot and root B current_snapshot',
+            );
+        }
+    }
+
+    #[Then('returning to the first root restores its own view')]
+    public function thenReturningToFirstRootRestoresItsOwnView(): void
+    {
+        if ($this->driver === 'serena') {
+            if (!$this->serena->isRunning() || $this->serena->getPid() !== ($this->driverState['serena_pid'] ?? null)) {
+                throw new AssertionFailure('SYM-10.serena_same_session', $this->driverState['serena_pid'] ?? null, $this->serena->getPid(), 'Multi-root queries must execute within one persistent Serena MCP session');
+            }
+        }
+
+        $snapA = (string) ($this->driverState['snap_a'] ?? '');
+        $snapA2 = (string) ($this->driverState['snap_a2'] ?? '');
+        $resA2 = $this->driverState['res_a2'];
+        $jsonA2 = is_array($resA2['json'] ?? null) ? $resA2['json'] : null;
+
+        if ($snapA2 !== $snapA || $jsonA2 === null || ($jsonA2['ok'] ?? false) !== true) {
+            throw new AssertionFailure('SYM-10.return_to_root_a_snapshot', $snapA, ['snap_a2' => $snapA2, 'res_a2' => $jsonA2], 'Returning to root A must restore root A snapshot and view');
+        }
+        $this->schemaValidator->assertResolveEnvelope($jsonA2, sprintf('SYM-10.%s_return_root_a_schema', $this->driver));
+        if (($jsonA2['result']['scope']['application'] ?? null) !== 'workspace-a') {
+            throw new AssertionFailure('SYM-10.return_to_root_a_scope', 'workspace-a', $jsonA2['result']['scope'] ?? null, 'Returning to root A must restore workspace-a application scope');
+        }
+        $this->assertResolvedSingleTarget($jsonA2, 'demo.panel', 'checkout', $this->recordedSites['target_a'], 'AlphaCheckoutPanel', sprintf('SYM-10.%s_return_root_a', $this->driver));
+    }
+
+    // -------------------------------------------------------------------------
+    // SYM-17: A test link survives a wrong redirect
+    // -------------------------------------------------------------------------
+
+    #[Given('a declared checkout obligation and a test that references it')]
+    public function givenDeclaredCheckoutObligationAndTestReferencingIt(): void
+    {
+        $ws = $this->workspaces->createSkeletonCopy();
+        $this->workspaceDir = $ws;
+        $symanticsRepo = $this->ensureSymanticsArtifactsRepo();
+
+        $this->workspaces->runComposer($ws, [
+            'config',
+            'repositories.symantics',
+            'composer',
+            'file://' . $symanticsRepo,
+        ]);
+        $this->workspaces->runComposer($ws, [
+            'require',
+            'minspec/symantics-attributes:^0.1',
+            '--no-interaction',
+            '--no-progress',
+            '--prefer-dist',
+        ]);
+        $this->workspaces->runComposer($ws, [
+            'require',
+            '--dev',
+            'minspec/symantics-bundle:^0.1',
+            '--no-interaction',
+            '--no-progress',
+            '--prefer-dist',
+        ]);
+
+        $this->artifacts->assertNoSymlinks($ws . '/vendor/minspec', 'SYM-17.no_symlinks');
+        $this->cli->assertInstalledBinary($ws);
+
+        $fixtureDir = $this->repoRoot . '/tests/fixtures/sym17-redirect';
+        $this->workspaces->copyTree($fixtureDir, $ws);
+
+        $this->recordedSites['obligation_def'] = $this->siteLocator->locateLiteral(
+            $ws,
+            'src/Controller/CheckoutRedirectController.php',
+            "'checkout.redirect'",
+            "#[Obligation('checkout.redirect')]",
+        );
+        $this->recordedSites['obligation_ref'] = $this->siteLocator->locateLiteral(
+            $ws,
+            'tests/CheckoutRedirectTest.php',
+            "'checkout.redirect'",
+            "#[VerifiesObligation('checkout.redirect')]",
+        );
+
+        // Baseline positive control: obligation resolves statically AND GET /checkout/start returns 302 Location: /shop/checkout.
+        $baseDisc = $this->cli->discover($ws, env: 'dev');
+        $baseResolve = $this->cli->resolveByKey($ws, 'app.obligation', 'checkout.redirect', (string) ($baseDisc['json']['snapshot'] ?? ''));
+        $baseHttp = $this->appProbe->requestPath($ws, '/checkout/start', 'dev', true, true);
+
+        $baseOk = $baseDisc['exitCode'] === 0
+            && $baseResolve['exitCode'] === 0
+            && ($baseResolve['json']['result']['state'] ?? null) === 'resolved'
+            && count($baseResolve['json']['result']['references'] ?? []) === 1
+            && $baseHttp['status'] === 302
+            && $baseHttp['location'] === '/shop/checkout';
+
+        $this->receipt->recordPositiveControl('baseline_obligation_and_redirect_302_checkout', $baseOk, [
+            'static_state' => $baseResolve['json']['result']['state'] ?? null,
+            'http_status' => $baseHttp['status'],
+            'http_location' => $baseHttp['location'],
+        ]);
+        if (!$baseOk) {
+            throw new AssertionFailure(
+                'SYM-17.positive_control_baseline',
+                ['state' => 'resolved', 'refs' => 1, 'status' => 302, 'location' => '/shop/checkout'],
+                ['resolve' => $baseResolve['json']['result'] ?? null, 'http' => $baseHttp],
+                'Baseline SYM-17 app must resolve checkout.redirect obligation and redirect 302 to /shop/checkout',
+            );
+        }
+
+        // Preserve baseline app copy so Step 5 can verify Symantics passes baseline and fails intervention!
+        $baselineCopy = $this->workspaces->createTempDir('symantics-sym17-baseline-');
+        $this->workspaces->copyTree($ws, $baselineCopy);
+        $this->driverState['baseline_app_dir'] = $baselineCopy;
+    }
+
+    #[When('only the route argument of the controller redirect changes to the review page')]
+    public function whenOnlyControllerRedirectRouteArgumentChangesToReviewPage(): void
+    {
+        $ws = $this->requireWorkspace();
+        $controllerFile = $ws . '/src/Controller/CheckoutRedirectController.php';
+        $original = (string) file_get_contents($controllerFile);
+        $mutated = str_replace("redirectToRoute('web_shop_show')", "redirectToRoute('web_shop_review')", $original);
+        if ($mutated === $original) {
+            throw new RuntimeException('Failed to mutate redirectToRoute target from web_shop_show to web_shop_review');
+        }
+        file_put_contents($controllerFile, $mutated);
+
+        $disc = $this->cli->discover($ws, env: 'dev');
+        if ($disc['exitCode'] !== 0) {
+            throw new AssertionFailure('SYM-17.mutated_discover_exit', 0, $disc['exitCode'], 'Discover failed after redirect edit');
+        }
+        $snap = (string) $disc['json']['snapshot'];
+        $res = $this->cli->resolveByKey($ws, 'app.obligation', 'checkout.redirect', $snap);
+        if ($res['exitCode'] !== 0) {
+            throw new AssertionFailure('SYM-17.mutated_resolve_exit', 0, $res['exitCode'], 'Resolve failed after redirect edit');
+        }
+        $this->schemaValidator->assertResolveEnvelope($res['json'], 'SYM-17.mutated_resolve_schema');
+        $this->lastResolve = $res['json'];
+
+        $this->driverState['mutated_http'] = $this->appProbe->requestPath($ws, '/checkout/start', 'dev', true, true);
+    }
+
+    #[Then('the obligation still resolves and the HTTP status remains 302')]
+    public function thenObligationStillResolvesAndHttpStatusRemains302(): void
+    {
+        if (!is_array($this->lastResolve)) {
+            throw new RuntimeException('Missing resolve result for SYM-17');
+        }
+
+        $result = $this->lastResolve['result'];
+        $expectedDef = $this->recordedSites['obligation_def'];
+        $expectedRef = $this->recordedSites['obligation_ref'];
+
+        if (($result['state'] ?? null) !== 'resolved'
+            || count($result['definitions'] ?? []) !== 1
+            || ($result['definitions'][0]['file'] ?? null) !== $expectedDef['file']
+            || count($result['references'] ?? []) !== 1
+            || ($result['references'][0]['file'] ?? null) !== $expectedRef['file']
+        ) {
+            throw new AssertionFailure(
+                'SYM-17.obligation_still_resolves',
+                ['state' => 'resolved', 'def' => $expectedDef['file'], 'ref' => $expectedRef['file']],
+                $result,
+                'Changing only the controller redirect argument must leave the static obligation link resolved',
+            );
+        }
+
+        /** @var array{status: int, content: string, location: ?string} $http */
+        $http = $this->driverState['mutated_http'];
+        if ($http['status'] !== 302) {
+            throw new AssertionFailure(
+                'SYM-17.http_status_remains_302',
+                302,
+                $http['status'],
+                'Mutated redirect endpoint must still return HTTP status 302',
+            );
+        }
+    }
+
+    #[Then('an independent comparison with the expected checkout Location fails for the changed destination')]
+    public function thenIndependentComparisonWithExpectedLocationFailsForChangedDestination(): void
+    {
+        /** @var array{status: int, content: string, location: ?string} $http */
+        $http = $this->driverState['mutated_http'];
+        $expectedLocation = '/shop/checkout';
+        $observedLocation = $http['location'];
+
+        if ($observedLocation !== '/shop/review') {
+            throw new AssertionFailure(
+                'SYM-17.independent_observed_changed_location',
+                '/shop/review',
+                $observedLocation,
+                'Independent HTTP probe must observe changed Location header /shop/review',
+            );
+        }
+
+        $independentMatch = ($http['status'] === 302 && $observedLocation === $expectedLocation);
+        if ($independentMatch !== false) {
+            throw new AssertionFailure(
+                'SYM-17.independent_comparison_detects_mismatch',
+                ['expected' => $expectedLocation, 'observed' => $observedLocation, 'matched' => false],
+                ['matched' => $independentMatch],
+                'Independent comparison against expected checkout Location must fail for /shop/review',
+            );
+        }
+    }
+
+    #[Then('Symantics keeps declaration, observed result and proof status distinct')]
+    public function thenSymanticsKeepsDeclarationObservedResultAndProofStatusDistinct(): void
+    {
+        $ws = $this->requireWorkspace();
+        $baselineDir = (string) ($this->driverState['baseline_app_dir'] ?? '');
+
+        $supportsReqOpts = $this->appProbe->observeSupportsRequestOptions($ws, 'dev');
+        $extraArgs = $supportsReqOpts ? [
+            '--request-path=/checkout/start',
+            '--expected-location=/shop/checkout',
+            '--obligation-domain=app.obligation',
+            '--obligation-value=checkout.redirect',
+        ] : [];
+
+        $mutatedObserve = $this->appProbe->runConsoleObserve($ws, trustRuntime: true, env: 'dev', extraArgs: $extraArgs);
+        if ($mutatedObserve['exitCode'] !== 0 || !is_array($mutatedObserve['json'])) {
+            throw new AssertionFailure('SYM-17.observe_exit', ['exitCode' => 0, 'json' => 'object'], $mutatedObserve, 'symantics:observe must exit 0 with valid JSON');
+        }
+        $obs = $mutatedObserve['json'];
+        $this->schemaValidator->assertObserveEnvelope($obs, 'SYM-17.observe_envelope_schema');
+
+        $reqObs = is_array($obs['request_observation'] ?? null) ? $obs['request_observation'] : null;
+        if (($obs['available'] ?? false) !== true || $reqObs === null) {
+            throw new AssertionFailure(
+                'SYM-17.runtime_distinct_verdict',
+                [
+                    'available' => true,
+                    'request_observation' => [
+                        'declaration' => ['state' => 'resolved'],
+                        'observed_result' => ['status' => 302, 'location' => '/shop/review'],
+                        'expected_location' => '/shop/checkout',
+                        'verification_status' => 'failed|mismatch',
+                    ],
+                ],
+                [
+                    'available' => $obs['available'] ?? null,
+                    'unavailable_reason' => $obs['unavailable_reason'] ?? null,
+                    'request_observation' => $reqObs,
+                    'supports_request_options' => $supportsReqOpts,
+                ],
+                'Symantics runtime observe must produce request_observation keeping declaration, observed_result, and verification_status distinct',
+            );
+        }
+
+        $decl = is_array($reqObs['declaration'] ?? null) ? $reqObs['declaration'] : null;
+        $observed = is_array($reqObs['observed_result'] ?? null) ? $reqObs['observed_result'] : null;
+        $verdict = $reqObs['verification_status'] ?? null;
+
+        if ($decl === null
+            || ($decl['state'] ?? null) !== 'resolved'
+            || $observed === null
+            || ($observed['status'] ?? null) !== 302
+            || ($observed['location'] ?? null) !== '/shop/review'
+            || !in_array($verdict, ['failed', 'mismatch'], true)
+        ) {
+            throw new AssertionFailure(
+                'SYM-17.runtime_distinct_verdict_fields',
+                [
+                    'declaration.state' => 'resolved',
+                    'observed_result' => ['status' => 302, 'location' => '/shop/review'],
+                    'verification_status' => ['failed', 'mismatch'],
+                ],
+                $reqObs,
+                'Mutated redirect must keep declaration resolved, observed_result 302 -> /shop/review, and verification_status failed/mismatch distinctly',
+            );
+        }
+
+        // Also check baseline app passes verification_status === 'passed' so verdicts cannot be hardcoded.
+        $baseObserve = $this->appProbe->runConsoleObserve($baselineDir, trustRuntime: true, env: 'dev', extraArgs: $extraArgs);
+        $baseReqObs = is_array($baseObserve['json']['request_observation'] ?? null) ? $baseObserve['json']['request_observation'] : null;
+        if (($baseReqObs['verification_status'] ?? null) !== 'passed'
+            || ($baseReqObs['observed_result']['location'] ?? null) !== '/shop/checkout'
+        ) {
+            throw new AssertionFailure(
+                'SYM-17.baseline_redirect_comparison_passes',
+                ['verification_status' => 'passed', 'observed_result.location' => '/shop/checkout'],
+                $baseReqObs,
+                'Baseline unmodified redirect (/shop/checkout) must pass RedirectComparison with verification_status === "passed"',
+            );
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // Internal helpers
     // -------------------------------------------------------------------------
 
@@ -1579,9 +3944,31 @@ PHP . "\n");
             return $this->symanticsRepoDir;
         }
         $outDir = $this->workspaces->createTempDir('symantics-artifacts-');
-        $this->symanticsRepoDir = $this->artifacts->resolveOrBuildSymanticsRepo($outDir, '0.1.0');
+        $this->symanticsRepoDir = $this->artifacts->resolveOrBuildSymanticsRepo($outDir, '0.1.0', false);
 
         return $this->symanticsRepoDir;
+    }
+
+    private function ensureSymanticsMateArtifactsRepo(): string
+    {
+        if ($this->symanticsMateRepoDir !== null) {
+            return $this->symanticsMateRepoDir;
+        }
+        $outDir = $this->workspaces->createTempDir('symantics-artifacts-mate-');
+        $this->symanticsMateRepoDir = $this->artifacts->resolveOrBuildSymanticsRepo($outDir, '0.1.0', true);
+
+        return $this->symanticsMateRepoDir;
+    }
+
+    private function ensureHostIsolatedAnalyzer(): string
+    {
+        if ($this->hostAnalyzerBinary !== null) {
+            return $this->hostAnalyzerBinary;
+        }
+        $repo = $this->ensureSymanticsArtifactsRepo();
+        $this->hostAnalyzerBinary = $this->workspaces->createHostIsolatedAnalyzer($repo);
+
+        return $this->hostAnalyzerBinary;
     }
 
     private function ensureDemoVocabPackageRepo(): string
@@ -1594,6 +3981,164 @@ PHP . "\n");
         $this->fixturePkgRepoDir = $this->artifacts->buildFixturePackageRepo($pkgDir, $outDir, '0.1.0');
 
         return $this->fixturePkgRepoDir;
+    }
+
+    /**
+     * @param array<string, mixed> $envelope
+     * @param array<string, mixed> $expectedSite
+     */
+    private function assertResolvedSingleTarget(
+        array $envelope,
+        string $expectedDomain,
+        string $expectedValue,
+        array $expectedSite,
+        string $ownerSubstring,
+        string $assertionPrefix,
+    ): void {
+        /** @var array<string, mixed> $result */
+        $result = $envelope['result'];
+        if (($result['state'] ?? null) !== 'resolved'
+            || ($result['key']['domain'] ?? null) !== $expectedDomain
+            || ($result['key']['value'] ?? null) !== $expectedValue
+            || count($result['definitions'] ?? []) !== 1
+        ) {
+            throw new AssertionFailure(
+                $assertionPrefix . '_target_resolved',
+                [
+                    'key' => ['domain' => $expectedDomain, 'value' => $expectedValue],
+                    'state' => 'resolved',
+                    'definitions_count' => 1,
+                    'site' => ['file' => $expectedSite['file'], 'line' => $expectedSite['line'], 'bytes' => $expectedSite['bytes']],
+                ],
+                $result,
+                sprintf('Expected unique resolved target %s/%s (%s)', $expectedDomain, $expectedValue, $ownerSubstring),
+            );
+        }
+
+        /** @var array<string, mixed> $def */
+        $def = $result['definitions'][0];
+        if ($def['file'] !== $expectedSite['file']
+            || $def['line'] !== $expectedSite['line']
+            || $def['bytes'] !== $expectedSite['bytes']
+            || !str_contains((string) $def['owner'], $ownerSubstring)
+        ) {
+            throw new AssertionFailure(
+                $assertionPrefix . '_exact_site',
+                [
+                    'owner_contains' => $ownerSubstring,
+                    'file' => $expectedSite['file'],
+                    'line' => $expectedSite['line'],
+                    'bytes' => $expectedSite['bytes'],
+                ],
+                $def,
+                sprintf('Resolved definition site did not match independently recorded %s site', $ownerSubstring),
+            );
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $expectedSite
+     */
+    private function assertLspUniqueLocation(
+        mixed $rawLocations,
+        string $workspaceDir,
+        array $expectedSite,
+        string $assertionId,
+        string $message,
+    ): void {
+        $locations = LspDriver::normalizeLocations($rawLocations);
+        $expectedRel = (string) $expectedSite['file'];
+        $expectedLine = (int) $expectedSite['lspLine'];
+        $expectedStart = (int) $expectedSite['utf16Start'];
+        $expectedEnd = (int) $expectedSite['utf16End'];
+
+        if (count($locations) !== 1) {
+            throw new AssertionFailure(
+                $assertionId,
+                [
+                    'count' => 1,
+                    'file' => $expectedRel,
+                    'range' => ['start' => ['line' => $expectedLine, 'character' => $expectedStart], 'end' => ['line' => $expectedLine, 'character' => $expectedEnd]],
+                ],
+                $rawLocations,
+                $message,
+            );
+        }
+
+        $loc = $locations[0];
+        $actualRel = LspDriver::uriToRelativePath($loc['uri'], $workspaceDir);
+        $start = $loc['range']['start'];
+        $end = $loc['range']['end'];
+
+        if ($actualRel !== $expectedRel
+            || $start['line'] !== $expectedLine
+            || $end['line'] !== $expectedLine
+            || $start['character'] !== $expectedStart
+            || $end['character'] !== $expectedEnd
+        ) {
+            throw new AssertionFailure(
+                $assertionId,
+                [
+                    'file' => $expectedRel,
+                    'range' => ['start' => ['line' => $expectedLine, 'character' => $expectedStart], 'end' => ['line' => $expectedLine, 'character' => $expectedEnd]],
+                ],
+                [
+                    'file' => $actualRel,
+                    'range' => $loc['range'],
+                ],
+                $message,
+            );
+        }
+    }
+
+    private static function extractLspHoverText(mixed $hover): string
+    {
+        if (!is_array($hover) || !isset($hover['contents'])) {
+            return '';
+        }
+        $contents = $hover['contents'];
+        if (is_string($contents)) {
+            return $contents;
+        }
+        if (is_array($contents)) {
+            if (is_string($contents['value'] ?? null)) {
+                return $contents['value'];
+            }
+            $parts = [];
+            foreach ($contents as $item) {
+                if (is_string($item)) {
+                    $parts[] = $item;
+                } elseif (is_array($item) && is_string($item['value'] ?? null)) {
+                    $parts[] = $item['value'];
+                }
+            }
+
+            return implode("\n", $parts);
+        }
+
+        return '';
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function extractLspCompletionLabels(mixed $completion): array
+    {
+        if (!is_array($completion)) {
+            return [];
+        }
+        $items = isset($completion['items']) && is_array($completion['items'])
+            ? $completion['items']
+            : $completion;
+
+        $labels = [];
+        foreach ($items as $item) {
+            if (is_array($item) && is_string($item['label'] ?? null)) {
+                $labels[] = $item['label'];
+            }
+        }
+
+        return $labels;
     }
 
     private function requireWorkspace(): string

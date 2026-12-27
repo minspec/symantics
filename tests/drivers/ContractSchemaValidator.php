@@ -140,6 +140,104 @@ final class ContractSchemaValidator
     }
 
     /**
+     * @param array<string, mixed> $envelope
+     */
+    public function assertObserveEnvelope(array $envelope, string $assertionId): void
+    {
+        $required = [
+            'version',
+            'ok',
+            'operation',
+            'scope',
+            'build_id',
+            'source_snapshot',
+            'collection_phase',
+            'observed_at',
+            'trust_grant',
+            'available',
+            'unavailable_reason',
+            'routes',
+            'tags',
+            'listeners',
+            'request_observation',
+        ];
+        $this->assertExactKeys($envelope, $required, 'observeResponse', $assertionId);
+        $this->assertEquals(1, $envelope['version'], 'observe.version must be 1', $assertionId);
+        $this->assertEquals(true, $envelope['ok'], 'observe.ok must be true', $assertionId);
+        $this->assertEquals('observe', $envelope['operation'], 'observe.operation must be observe', $assertionId);
+        $this->assertScope($envelope['scope'], 'runtime', $assertionId);
+        $this->assertEquals('explicit', $envelope['trust_grant'], 'observe.trust_grant must be explicit', $assertionId);
+
+        if (!is_string($envelope['build_id']) || $envelope['build_id'] === '') {
+            throw new AssertionFailure($assertionId, 'non-empty string build_id', $envelope['build_id'], 'observe.build_id must be a non-empty string');
+        }
+        if ($envelope['source_snapshot'] !== null) {
+            $this->assertSha256($envelope['source_snapshot'], 'observe.source_snapshot', $assertionId);
+        }
+        if (!is_string($envelope['collection_phase']) || $envelope['collection_phase'] === '') {
+            throw new AssertionFailure($assertionId, 'non-empty string collection_phase', $envelope['collection_phase'], 'observe.collection_phase must be a non-empty string');
+        }
+        if (!is_string($envelope['observed_at']) || $envelope['observed_at'] === '') {
+            throw new AssertionFailure($assertionId, 'non-empty string observed_at', $envelope['observed_at'], 'observe.observed_at must be a non-empty string');
+        }
+        if (!is_bool($envelope['available'])) {
+            throw new AssertionFailure($assertionId, 'bool available', $envelope['available'], 'observe.available must be bool');
+        }
+        if ($envelope['unavailable_reason'] !== null && !is_string($envelope['unavailable_reason'])) {
+            throw new AssertionFailure($assertionId, 'string|null unavailable_reason', $envelope['unavailable_reason'], 'observe.unavailable_reason must be string or null');
+        }
+        if (!is_array($envelope['routes']) || !array_is_list($envelope['routes'])) {
+            throw new AssertionFailure($assertionId, 'list routes', $envelope['routes'], 'observe.routes must be a list');
+        }
+        if (!is_array($envelope['tags']) || !is_array($envelope['listeners'])) {
+            throw new AssertionFailure($assertionId, 'object tags and listeners', ['tags' => $envelope['tags'], 'listeners' => $envelope['listeners']], 'observe.tags and observe.listeners must be objects');
+        }
+        if ($envelope['request_observation'] !== null && !is_array($envelope['request_observation'])) {
+            throw new AssertionFailure($assertionId, 'object|null request_observation', $envelope['request_observation'], 'observe.request_observation must be object or null');
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $envelope
+     * @param string|list<string>|null $expectedCode
+     */
+    public function assertErrorEnvelope(array $envelope, string|array|null $expectedCode, string $assertionId): void
+    {
+        $this->assertExactKeys($envelope, ['version', 'ok', 'error'], 'errorResponse', $assertionId);
+        $this->assertEquals(1, $envelope['version'], 'errorResponse.version must be 1', $assertionId);
+        $this->assertEquals(false, $envelope['ok'], 'errorResponse.ok must be false', $assertionId);
+
+        if (!is_array($envelope['error'])) {
+            throw new AssertionFailure($assertionId, 'error object', $envelope['error'], 'errorResponse.error must be an object');
+        }
+
+        $error = $envelope['error'];
+        $allowedErrorKeys = ['code', 'message', 'expected_snapshot', 'current_snapshot', 'details'];
+        $extraKeys = array_values(array_diff(array_keys($error), $allowedErrorKeys));
+        if ($extraKeys !== []) {
+            throw new AssertionFailure($assertionId, $allowedErrorKeys, $extraKeys, 'errorResponse.error contains prohibited keys');
+        }
+
+        $code = $error['code'] ?? null;
+        $validCodes = ['invalid_request', 'stale_snapshot', 'trust_refused', 'tool_failure'];
+        if (!is_string($code) || !in_array($code, $validCodes, true)) {
+            throw new AssertionFailure($assertionId, $validCodes, $code, 'errorResponse.error.code is invalid');
+        }
+
+        if (is_string($expectedCode) && $code !== $expectedCode) {
+            throw new AssertionFailure($assertionId, $expectedCode, $code, sprintf('Expected error code "%s", got "%s"', $expectedCode, $code));
+        }
+        if (is_array($expectedCode) && !in_array($code, $expectedCode, true)) {
+            throw new AssertionFailure($assertionId, $expectedCode, $code, sprintf('Unexpected error code "%s"', $code));
+        }
+
+        $message = $error['message'] ?? null;
+        if (!is_string($message) || trim($message) === '') {
+            throw new AssertionFailure($assertionId, 'non-empty error message', $message, 'errorResponse.error.message must be a non-empty string');
+        }
+    }
+
+    /**
      * Validates a source lookup result strictly against docs/contracts/v1/source-result.schema.json.
      *
      * @param array<string, mixed> $result

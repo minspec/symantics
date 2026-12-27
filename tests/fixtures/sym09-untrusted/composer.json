@@ -1,0 +1,17 @@
+{
+    "name": "fixture/sym09-untrusted-app",
+    "description": "Untrusted application fixture with autoload canary and broken kernel.",
+    "type": "project",
+    "license": "MIT",
+    "require": {
+        "php": ">=8.4"
+    },
+    "autoload": {
+        "files": [
+            "src/Canary.php"
+        ],
+        "psr-4": {
+            "Untrusted\\App\\": "src/"
+        }
+    }
+}
