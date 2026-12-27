@@ -6,6 +6,7 @@ namespace Symfony\Component\DependencyInjection\Loader\Configurator;
 
 use Minspec\Symantics\Analysis\Application\Analyzer;
 use Minspec\Symantics\Analysis\Domain\Resolver;
+use Minspec\SymanticsBundle\Command\ObserveCommand;
 use Minspec\SymanticsBundle\Metadata\BuildMetadata;
 use Minspec\SymanticsBundle\Registry\ContributorRegistry;
 
@@ -30,4 +31,8 @@ return static function (ContainerConfigurator $container): void {
         ->arg('$environment', param('minspec_symantics.environment'))
         ->arg('$trustRuntimeObservation', param('minspec_symantics.trust_runtime_observation'))
         ->arg('$contributorServiceIds', []);
+
+    $services->set('minspec_symantics.command.observe', ObserveCommand::class)
+        ->private()
+        ->tag('console.command');
 };

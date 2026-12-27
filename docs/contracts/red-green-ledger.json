@@ -1,4 +1,71 @@
 {
   "schema_version": 1,
-  "entries": []
+  "entries": [
+    {
+      "join": "join-1",
+      "guarantee": "SYM-01::install - Flex dev/test bundle lifecycle, no-Twig PHP discovery, clean removal",
+      "scenario_id": "SYM-01",
+      "driver": "install",
+      "prior_product_sha": "984db034ca728ac79f93ed0f8311f2cce2e37e0f",
+      "red_commit": "8bd53e85d0ca8c557a11bf4a8aa5dc63803a4d32",
+      "green_commit": "ed36249f0133b61f00abad09f04df5e69bea7ad2",
+      "red_assertion": "SYM-01.discover_default_sources",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-01", "--driver", "install"]
+    },
+    {
+      "join": "join-1",
+      "guarantee": "SYM-02::install - Production --no-dev boot with Defines/References markers and no dev analyzer",
+      "scenario_id": "SYM-02",
+      "driver": "install",
+      "prior_product_sha": "984db034ca728ac79f93ed0f8311f2cce2e37e0f",
+      "red_commit": "8bd53e85d0ca8c557a11bf4a8aa5dc63803a4d32",
+      "green_commit": "ed36249f0133b61f00abad09f04df5e69bea7ad2",
+      "red_assertion": "SYM-02.markers_reflection_instantiation",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-02", "--driver", "install"]
+    },
+    {
+      "join": "join-1",
+      "guarantee": "SYM-03::cli - Package-authored vocabulary, import alias, reversed named args, unrelated domain isolation",
+      "scenario_id": "SYM-03",
+      "driver": "cli",
+      "prior_product_sha": "984db034ca728ac79f93ed0f8311f2cce2e37e0f",
+      "red_commit": "8bd53e85d0ca8c557a11bf4a8aa5dc63803a4d32",
+      "green_commit": "ed36249f0133b61f00abad09f04df5e69bea7ad2",
+      "red_assertion": "SYM-03.panel_target_resolved",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-03", "--driver", "cli"]
+    },
+    {
+      "join": "join-1",
+      "guarantee": "SYM-04::cli - Complete missing vs incomplete scan unknown gap vs restored resolved without stale miss cache",
+      "scenario_id": "SYM-04",
+      "driver": "cli",
+      "prior_product_sha": "984db034ca728ac79f93ed0f8311f2cce2e37e0f",
+      "red_commit": "8bd53e85d0ca8c557a11bf4a8aa5dc63803a4d32",
+      "green_commit": "ed36249f0133b61f00abad09f04df5e69bea7ad2",
+      "red_assertion": "SYM-04.complete_missing_state",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-04", "--driver", "cli"]
+    },
+    {
+      "join": "join-1",
+      "guarantee": "SYM-05::cli - Composed route names, distinct sites on same method, literal refs and dynamic Twig gap",
+      "scenario_id": "SYM-05",
+      "driver": "cli",
+      "prior_product_sha": "984db034ca728ac79f93ed0f8311f2cce2e37e0f",
+      "red_commit": "8bd53e85d0ca8c557a11bf4a8aa5dc63803a4d32",
+      "green_commit": "ed36249f0133b61f00abad09f04df5e69bea7ad2",
+      "red_assertion": "SYM-05.show_route_resolved_with_3_refs",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-05", "--driver", "cli"]
+    },
+    {
+      "join": "join-1",
+      "guarantee": "Package unit suites & pure Domain resolver extraction rehearsal",
+      "scenario_id": "PKG-ISOLATION",
+      "driver": "phpunit",
+      "prior_product_sha": "984db034ca728ac79f93ed0f8311f2cce2e37e0f",
+      "red_commit": "8bd53e85d0ca8c557a11bf4a8aa5dc63803a4d32",
+      "green_commit": "ed36249f0133b61f00abad09f04df5e69bea7ad2",
+      "red_assertion": "MarkersTest/ResolverTest/BundleRegistrationTest",
+      "command": ["python3", "tools/symantics-ci.py", "rehearse-extraction"]
+    }
+  ]
 }

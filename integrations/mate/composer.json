@@ -1,0 +1,29 @@
+{
+    "name": "minspec/symantics-mate-extension",
+    "description": "Optional Symfony AI Mate extension exposing thin structured Symantics CLI tools.",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": ">=8.4",
+        "symfony/ai-mate": "^1.0@beta"
+    },
+    "autoload": {
+        "psr-4": {
+            "Minspec\\Symantics\\Mate\\": "src/"
+        }
+    },
+    "extra": {
+        "ai-mate": {
+            "scan-dirs": [
+                "src"
+            ],
+            "includes": [
+                "config/services.php"
+            ],
+            "instructions": "INSTRUCTIONS.md"
+        }
+    },
+    "config": {
+        "sort-packages": true
+    }
+}
