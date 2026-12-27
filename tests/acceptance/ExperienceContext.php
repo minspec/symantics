@@ -5084,6 +5084,62 @@ PHP . "\n");
                 'Similarity must never invent unsupported resolved edges outside declared supported_edges',
             );
         }
+
+        // Guard against vacuous retrieval: at least one distractor must genuinely appear in top-K
+        // of at least one arm, and hybrid_graph must emit real declared resolved_edges.
+        $distractorIds = [];
+        foreach (($fixture['answer_key']['queries'] ?? []) as $qKey) {
+            if (is_array($qKey) && is_array($qKey['distractor_ids'] ?? null)) {
+                foreach ($qKey['distractor_ids'] as $dId) {
+                    if (is_string($dId) && $dId !== '') {
+                        $distractorIds[$dId] = true;
+                    }
+                }
+            }
+        }
+        $observedDistractorInTopK = false;
+        foreach (($report['arms'] ?? []) as $armPayload) {
+            if (!is_array($armPayload) || !is_array($armPayload['queries'] ?? null)) {
+                continue;
+            }
+            foreach ($armPayload['queries'] as $qRes) {
+                if (!is_array($qRes) || !is_array($qRes['ranked_ids'] ?? null)) {
+                    continue;
+                }
+                foreach ($qRes['ranked_ids'] as $docId) {
+                    if (is_string($docId) && isset($distractorIds[$docId])) {
+                        $observedDistractorInTopK = true;
+                        break 3;
+                    }
+                }
+            }
+        }
+        if (!$observedDistractorInTopK) {
+            throw new AssertionFailure(
+                'SYM-15.distractor_present_in_top_k',
+                ['at_least_one_distractor_ranked_in_top_k' => true],
+                ['observed' => false],
+                'Plausible distractors must actually be ranked in top-K so the no-invented-edge invariant is non-vacuous',
+            );
+        }
+
+        $hybridGraphEdges = 0;
+        $hgQueries = is_array($report['arms']['hybrid_graph']['queries'] ?? null)
+            ? $report['arms']['hybrid_graph']['queries']
+            : [];
+        foreach ($hgQueries as $qRes) {
+            if (is_array($qRes) && is_array($qRes['resolved_edges'] ?? null)) {
+                $hybridGraphEdges += count($qRes['resolved_edges']);
+            }
+        }
+        if ($hybridGraphEdges < 1) {
+            throw new AssertionFailure(
+                'SYM-15.hybrid_graph_emits_declared_edges',
+                ['resolved_edges_count' => '>= 1'],
+                ['resolved_edges_count' => $hybridGraphEdges],
+                'hybrid_graph arm must emit at least one real declared resolved edge so the check is non-vacuous',
+            );
+        }
     }
 
     #[Then('disabling embeddings preserves exact resolution and explains the missing capability')]
@@ -6209,9 +6265,7 @@ PHP . "\n");
             if ($found || !is_array($node)) {
                 return;
             }
-            if (($node['observed_execution'] ?? null) === true
-                || ($node['provenance'] ?? null) === 'runtime_observation'
-            ) {
+            if (($node['provenance'] ?? null) === 'runtime_observation') {
                 $found = true;
 
                 return;

@@ -92,7 +92,7 @@ def cmd_check_attribution(args: argparse.Namespace) -> int:
     issues: list[str] = []
     # Check git commit messages and authors on current branch since base
     log_proc = run_cmd(
-        ["git", "-C", str(REPO_ROOT), "log", "--format=%H%x1f%an%x1f%ae%x1f%B%x1e"],
+        ["git", "-C", str(REPO_ROOT), "log", "--no-merges", "--format=%H%x1f%an%x1f%ae%x1f%B%x1e"],
         check=True,
     )
     for record in log_proc.stdout.split("\x1e"):

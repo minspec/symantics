@@ -36,9 +36,6 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set up Docker
-        uses: docker/setup-docker-action@73d4724fbf5a35e09681793722cf06186c27f833 # v5
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -142,9 +139,6 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set up Docker
-        uses: docker/setup-docker-action@73d4724fbf5a35e09681793722cf06186c27f833 # v5
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -228,9 +222,6 @@ jobs:
           name: symantics-artifacts
           path: .ci-artifacts
 
-      - name: Set up Docker
-        uses: docker/setup-docker-action@73d4724fbf5a35e09681793722cf06186c27f833 # v5
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -312,9 +303,6 @@ jobs:
         with:
           name: symantics-artifacts
           path: .ci-artifacts
-
-      - name: Set up Docker
-        uses: docker/setup-docker-action@73d4724fbf5a35e09681793722cf06186c27f833 # v5
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -401,9 +389,6 @@ jobs:
         with:
           name: symantics-artifacts
           path: .ci-artifacts
-
-      - name: Set up Docker
-        uses: docker/setup-docker-action@73d4724fbf5a35e09681793722cf06186c27f833 # v5
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -515,9 +500,6 @@ jobs:
           name: symantics-artifacts
           path: .ci-artifacts
 
-      - name: Set up Docker
-        uses: docker/setup-docker-action@73d4724fbf5a35e09681793722cf06186c27f833 # v5
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -620,9 +602,6 @@ jobs:
         with:
           name: symantics-artifacts
           path: .ci-artifacts
-
-      - name: Set up Docker
-        uses: docker/setup-docker-action@73d4724fbf5a35e09681793722cf06186c27f833 # v5
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -743,9 +722,6 @@ jobs:
           name: symantics-artifacts
           path: .ci-artifacts
 
-      - name: Set up Docker
-        uses: docker/setup-docker-action@73d4724fbf5a35e09681793722cf06186c27f833 # v5
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -825,9 +801,6 @@ jobs:
         with:
           name: symantics-artifacts
           path: .ci-artifacts
-
-      - name: Set up Docker
-        uses: docker/setup-docker-action@73d4724fbf5a35e09681793722cf06186c27f833 # v5
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -941,23 +914,20 @@ jobs:
           name: symantics-artifacts
           path: .ci-artifacts
 
-      - name: Set up Docker
-        uses: docker/setup-docker-action@73d4724fbf5a35e09681793722cf06186c27f833 # v5
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Cache Debian Trixie PHP 8.5 image layers
+      - name: Cache Debian Trixie PHP 8.4 image layers
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: /tmp/buildx-cache/php85
-          key: buildx-php85-v1-${{ hashFiles('dev/ci/images/php-trixie.Dockerfile') }}
+          path: /tmp/buildx-cache/php84
+          key: buildx-php84-v1-${{ hashFiles('dev/ci/images/php-trixie.Dockerfile') }}
 
       - name: Cache pinned Symfony Demo baseline
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/symantics-baselines/symfony-demo-ready
-          key: symfony-demo-baseline-php85-v1-${{ env.DEMO_COMMIT }}
+          key: symfony-demo-baseline-php84-v1-${{ env.DEMO_COMMIT }}
 
       - name: Cache Composer and Symfony skeleton baseline
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -965,23 +935,23 @@ jobs:
           path: |
             /tmp/composer-cache
             /tmp/symantics-skeleton-cache
-          key: composer-audit-php85-v1-${{ hashFiles('tests/composer.lock') }}
+          key: composer-audit-php84-v1-${{ hashFiles('tests/composer.lock') }}
           restore-keys: |
-            composer-audit-php85-v1-
-            composer-skel-php85-v1-
+            composer-audit-php84-v1-
+            composer-skel-php84-v1-
 
-      - name: Build Debian Trixie PHP 8.5 image
+      - name: Build Debian Trixie PHP 8.4 image
         run: |
-          mkdir -p /tmp/buildx-cache/php85
+          mkdir -p /tmp/buildx-cache/php84
           CACHE_ARGS=()
-          if [ -f /tmp/buildx-cache/php85/index.json ]; then
-            CACHE_ARGS+=(--cache-from "type=local,src=/tmp/buildx-cache/php85")
+          if [ -f /tmp/buildx-cache/php84/index.json ]; then
+            CACHE_ARGS+=(--cache-from "type=local,src=/tmp/buildx-cache/php84")
           fi
           docker buildx build \
             --file dev/ci/images/php-trixie.Dockerfile \
-            --build-arg "PHP_IMAGE=${PHP_85_IMAGE}" \
+            --build-arg "PHP_IMAGE=${PHP_84_IMAGE}" \
             "${CACHE_ARGS[@]}" \
-            --tag symantics-php-8.5:trixie \
+            --tag symantics-php-8.4:trixie \
             --load \
             dev/ci/images
 
@@ -1000,7 +970,7 @@ jobs:
             -v /tmp/composer-cache:/tmp/composer-cache \
             -v /tmp/symantics-skeleton-cache:/tmp/symantics-skeleton-cache \
             -v /tmp/symantics-baselines:/tmp/symantics-baselines \
-            symantics-php-8.5:trixie \
+            symantics-php-8.4:trixie \
             bash -euo pipefail -c '
               trap "chown -R \"${HOST_UID}:${HOST_GID}\" /opt/symantics-receipts /opt/symantics-faults /tmp/composer-cache /tmp/symantics-skeleton-cache /tmp/symantics-baselines /workspace/tests/vendor 2>/dev/null || true" EXIT
               git config --global --add safe.directory "*"

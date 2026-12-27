@@ -111,9 +111,13 @@ def _check_driver_control_coherence(expected_driver: str, control_keys: set[str]
                 "Browser receipt contains only non-browser transport controls "
                 f"({sorted(control_keys)})"
             )
-        if not any(("browser" in k or "demo_" in k or "upstream_" in k) for k in lower_keys):
-            return f"Browser receipt missing browser/demo positive control (found: {sorted(control_keys)})"
-        if any(k.startswith(("lsp_", "serena_", "mate_")) for k in lower_keys):
+        if not any("browser" in k for k in lower_keys):
+            return f"Browser receipt missing browser positive control (found: {sorted(control_keys)})"
+        if any(
+            k.startswith(("lsp_", "serena_", "mate_"))
+            or any(tok in k for tok in ("mail", "notification", "anchor"))
+            for k in lower_keys
+        ):
             return f"Browser receipt contains foreign driver controls: {sorted(control_keys)}"
         return None
 
@@ -139,9 +143,23 @@ def _check_driver_control_coherence(expected_driver: str, control_keys: set[str]
             return f"Audit receipt missing audit/reconcile positive control (found: {sorted(control_keys)})"
         return None
 
-    if expected_driver in ("cli", "install"):
+    if expected_driver == "install":
+        if not any(
+            any(tok in k for tok in ("skeleton", "http_200", "prod_baseline", "dev_baseline"))
+            for k in lower_keys
+        ):
+            return f"Install receipt missing skeleton/HTTP baseline control (found: {sorted(control_keys)})"
         if any(k.startswith(("lsp_", "serena_", "mate_", "browser_")) for k in lower_keys):
-            return f"{expected_driver} receipt contains foreign driver controls: {sorted(control_keys)}"
+            return f"install receipt contains foreign driver controls: {sorted(control_keys)}"
+        return None
+
+    if expected_driver == "cli":
+        if any(
+            k.startswith(("lsp_", "serena_", "mate_", "browser_"))
+            or k in ("baseline_skeleton_http_200", "prod_baseline_http_200", "dev_baseline_http_200")
+            for k in lower_keys
+        ):
+            return f"cli receipt contains foreign driver controls: {sorted(control_keys)}"
         return None
 
     return None
@@ -484,6 +502,7 @@ def reconcile(
                 f"Receipt {rel_name} for {exec_id} must record non-empty steps_reached.",
             )
         else:
+            has_then_step = False
             for s_idx, step in enumerate(steps):
                 if not _is_non_empty_str(step):
                     fail_receipt(
@@ -492,12 +511,32 @@ def reconcile(
                     )
                     continue
                 upper_step = step.lstrip().upper()
+                if upper_step.startswith("THEN "):
+                    has_then_step = True
                 if any(upper_step.startswith(prefix) for prefix in BAD_STEP_PREFIXES):
                     fail_receipt(
                         "non_passed_step",
                         f"Receipt {rel_name} for {exec_id} contains non-passed step: {step!r}.",
                         {"step_index": s_idx, "step": step},
                     )
+            if status == "passed" and not has_then_step:
+                fail_receipt(
+                    "missing_then_step",
+                    f"Receipt {rel_name} for {exec_id} reached no Then assertion step.",
+                    {"steps_reached_count": len(steps)},
+                )
+            planned_step_count = planned.get("step_count") if planned is not None else None
+            if (
+                status == "passed"
+                and isinstance(planned_step_count, int)
+                and planned_step_count > 0
+                and len(steps) < planned_step_count
+            ):
+                fail_receipt(
+                    "truncated_steps_reached",
+                    f"Receipt {rel_name} for {exec_id} recorded {len(steps)} steps, fewer than planned {planned_step_count}.",
+                    {"expected_min_steps": planned_step_count, "observed_steps": len(steps)},
+                )
 
         for null_field in ("assertion_id", "failure_class", "failure_message"):
             if payload.get(null_field) is not None and status == "passed":

@@ -14,8 +14,7 @@ use stdClass;
  */
 final class SerenaDriver
 {
-    private const array CANDIDATE_PYTHONS = [
-        '/home/scientdb/.local/share/uv/tools/serena-agent/bin/python',
+    private const array SYSTEM_CANDIDATE_PYTHONS = [
         '/opt/serena-env/bin/python',
     ];
 
@@ -53,7 +52,16 @@ final class SerenaDriver
             return trim($override);
         }
 
-        foreach (self::CANDIDATE_PYTHONS as $candidate) {
+        $candidates = [];
+        $home = getenv('HOME');
+        if (is_string($home) && trim($home) !== '') {
+            $candidates[] = rtrim(trim($home), '/') . '/.local/share/uv/tools/serena-agent/bin/python';
+        }
+        foreach (self::SYSTEM_CANDIDATE_PYTHONS as $candidate) {
+            $candidates[] = $candidate;
+        }
+
+        foreach ($candidates as $candidate) {
             if (is_file($candidate) && is_executable($candidate)) {
                 return $candidate;
             }
@@ -61,7 +69,7 @@ final class SerenaDriver
 
         throw new RuntimeException(sprintf(
             'Unable to locate Serena Python interpreter. Checked SYMANTICS_SERENA_PYTHON and [%s].',
-            implode(', ', self::CANDIDATE_PYTHONS),
+            implode(', ', $candidates),
         ));
     }
 

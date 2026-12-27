@@ -95,9 +95,13 @@ def parse_feature_file(path: Path, repo_root: Path) -> list[dict[str, object]]:
                     "file_sha256": digest,
                     "line": lineno,
                     "drivers": drivers,
+                    "step_count": 0,
                 }
             )
             continue
+        # Count Gherkin step lines on the current scenario
+        if scenarios and stripped.startswith(("Given ", "When ", "Then ", "And ", "But ", "* ")):
+            scenarios[-1]["step_count"] = int(scenarios[-1]["step_count"]) + 1
         # Other Gherkin lines (Given/When/Then/And/But/Background/description)
         if pending_tags:
             # Tags not followed by Feature or Scenario are invalid unless Background/Rule
@@ -138,6 +142,7 @@ def build_plan(repo_root: Path) -> dict[str, object]:
                         "title": sc["title"],
                         "file": sc["file"],
                         "line": sc["line"],
+                        "step_count": sc["step_count"],
                     }
                 )
 

@@ -94,23 +94,23 @@ final class ProofDriver
      */
     public function probeToolchain(): array
     {
-        $home = getenv('HOME') ?: '/home/scientdb';
+        $homeRaw = getenv('HOME');
+        $home = is_string($homeRaw) && trim($homeRaw) !== '' ? rtrim(trim($homeRaw), '/') : null;
 
-        $cuePath = $this->findExecutable('CUE_BIN', 'cue', [
-            $home . '/.local/bin/cue',
-            '/usr/local/bin/cue',
-            '/usr/bin/cue',
-        ]);
-        $anttPath = $this->findExecutable('ANTT_BIN', 'antt', [
-            '/tmp/symantics-baselines/rattle/antt/target/release/antt',
-            $home . '/.local/bin/antt',
-            $home . '/.cargo/bin/antt',
-        ]);
-        $anttCorePath = $this->findExecutable('ANTT_CORE_BIN', 'antt-core', [
-            '/tmp/symantics-baselines/rattle/antt/target/release/antt-core',
-            $home . '/.local/bin/antt-core',
-            $home . '/.cargo/bin/antt-core',
-        ]);
+        $cueCandidates = ['/usr/local/bin/cue', '/usr/bin/cue'];
+        $anttCandidates = ['/tmp/symantics-baselines/rattle/antt/target/release/antt', '/usr/local/bin/antt'];
+        $anttCoreCandidates = ['/tmp/symantics-baselines/rattle/antt/target/release/antt-core', '/usr/local/bin/antt-core'];
+        if ($home !== null) {
+            array_unshift($cueCandidates, $home . '/.local/bin/cue');
+            $anttCandidates[] = $home . '/.local/bin/antt';
+            $anttCandidates[] = $home . '/.cargo/bin/antt';
+            $anttCoreCandidates[] = $home . '/.local/bin/antt-core';
+            $anttCoreCandidates[] = $home . '/.cargo/bin/antt-core';
+        }
+
+        $cuePath = $this->findExecutable('CUE_BIN', 'cue', $cueCandidates);
+        $anttPath = $this->findExecutable('ANTT_BIN', 'antt', $anttCandidates);
+        $anttCorePath = $this->findExecutable('ANTT_CORE_BIN', 'antt-core', $anttCoreCandidates);
 
         $cueVersion = $cuePath !== null ? $this->readFirstLine([$cuePath, 'version']) : null;
         $anttVersion = $anttPath !== null ? $this->readFirstLine([$anttPath, '--version']) : null;
