@@ -1,0 +1,28 @@
+{
+    "name": "minspec/symantics-attributes",
+    "description": "Lightweight PHP constructor-parameter markers for declaring semantic domains and references.",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": ">=8.4"
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^13.5"
+    },
+    "autoload": {
+        "psr-4": {
+            "Minspec\\Symantics\\Attribute\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Minspec\\Symantics\\Attribute\\Tests\\": "tests/"
+        }
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "scripts": {
+        "test": "@php vendor/bin/phpunit -c phpunit.xml.dist"
+    }
+}

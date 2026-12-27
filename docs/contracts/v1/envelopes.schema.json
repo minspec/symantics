@@ -1,0 +1,180 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://minspec.dev/schemas/symantics/v1/envelopes.schema.json",
+  "title": "Symantics public operation envelopes (v1)",
+  "oneOf": [
+    { "$ref": "#/$defs/discoverResponse" },
+    { "$ref": "#/$defs/resolveResponse" },
+    { "$ref": "#/$defs/explainResponse" },
+    { "$ref": "#/$defs/observeResponse" },
+    { "$ref": "#/$defs/errorResponse" }
+  ],
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["application", "environment", "view"],
+      "properties": {
+        "application": { "type": "string", "minLength": 1 },
+        "environment": { "type": "string", "minLength": 1 },
+        "view": { "enum": ["source", "runtime"] }
+      }
+    },
+    "discoverResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "ok",
+        "operation",
+        "scope",
+        "snapshot",
+        "config",
+        "domains",
+        "carriers",
+        "providers",
+        "diagnostics",
+        "unavailable_inputs"
+      ],
+      "properties": {
+        "version": { "const": 1 },
+        "ok": { "const": true },
+        "operation": { "const": "discover" },
+        "scope": { "$ref": "#/$defs/scope" },
+        "snapshot": { "$ref": "#/$defs/sha256" },
+        "config": { "type": "object" },
+        "domains": { "type": "array", "items": { "type": "string" } },
+        "carriers": { "type": "array", "items": { "type": "object" } },
+        "providers": { "type": "object" },
+        "diagnostics": { "type": "array", "items": { "type": "object" } },
+        "unavailable_inputs": { "type": "array", "items": { "type": "object" } }
+      }
+    },
+    "resolveResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "ok",
+        "operation",
+        "result",
+        "binding",
+        "rule_path"
+      ],
+      "properties": {
+        "version": { "const": 1 },
+        "ok": { "const": true },
+        "operation": { "const": "resolve" },
+        "result": { "$ref": "source-result.schema.json" },
+        "binding": { "type": ["object", "null"] },
+        "rule_path": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "explainResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "ok",
+        "operation",
+        "scope",
+        "snapshot",
+        "compared_snapshot",
+        "start",
+        "paths",
+        "changed_bindings",
+        "affected_sites",
+        "findings",
+        "uncertainty",
+        "missing_edges",
+        "truncated"
+      ],
+      "properties": {
+        "version": { "const": 1 },
+        "ok": { "const": true },
+        "operation": { "const": "explain" },
+        "scope": { "$ref": "#/$defs/scope" },
+        "snapshot": { "$ref": "#/$defs/sha256" },
+        "compared_snapshot": { "type": ["string", "null"] },
+        "start": { "type": "object" },
+        "paths": { "type": "array", "items": { "type": "object" } },
+        "changed_bindings": { "type": "array", "items": { "type": "object" } },
+        "affected_sites": { "type": "array", "items": { "type": "object" } },
+        "findings": { "type": "array", "items": { "type": "object" } },
+        "uncertainty": { "type": "array", "items": { "type": "string" } },
+        "missing_edges": { "type": "array", "items": { "type": "string" } },
+        "truncated": { "type": "boolean" }
+      }
+    },
+    "observeResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "ok",
+        "operation",
+        "scope",
+        "build_id",
+        "source_snapshot",
+        "collection_phase",
+        "observed_at",
+        "trust_grant",
+        "available",
+        "unavailable_reason",
+        "routes",
+        "tags",
+        "listeners",
+        "request_observation"
+      ],
+      "properties": {
+        "version": { "const": 1 },
+        "ok": { "const": true },
+        "operation": { "const": "observe" },
+        "scope": { "$ref": "#/$defs/scope" },
+        "build_id": { "type": "string" },
+        "source_snapshot": { "type": ["string", "null"] },
+        "collection_phase": { "type": "string" },
+        "observed_at": { "type": "string" },
+        "trust_grant": { "const": "explicit" },
+        "available": { "type": "boolean" },
+        "unavailable_reason": { "type": ["string", "null"] },
+        "routes": { "type": "array", "items": { "type": "object" } },
+        "tags": { "type": "object" },
+        "listeners": { "type": "object" },
+        "request_observation": { "type": ["object", "null"] }
+      }
+    },
+    "errorResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "ok", "error"],
+      "properties": {
+        "version": { "const": 1 },
+        "ok": { "const": false },
+        "error": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["code", "message"],
+          "properties": {
+            "code": {
+              "enum": [
+                "invalid_request",
+                "stale_snapshot",
+                "trust_refused",
+                "tool_failure"
+              ]
+            },
+            "message": { "type": "string", "minLength": 1 },
+            "expected_snapshot": { "type": ["string", "null"] },
+            "current_snapshot": { "type": ["string", "null"] },
+            "details": { "type": "object" }
+          }
+        }
+      }
+    }
+  }
+}

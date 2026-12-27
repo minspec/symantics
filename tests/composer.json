@@ -1,0 +1,22 @@
+{
+    "name": "minspec/symantics-acceptance-suite",
+    "description": "Isolated acceptance and experience test suite for Symantics.",
+    "type": "project",
+    "license": "MIT",
+    "private": true,
+    "require-dev": {
+        "behat/behat": "^4.1",
+        "phpunit/phpunit": "^13.5",
+        "symfony/dom-crawler": "^8.2",
+        "symfony/process": "^8.2"
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Minspec\\Symantics\\Acceptance\\": "acceptance/",
+            "Minspec\\Symantics\\Drivers\\": "drivers/"
+        }
+    },
+    "config": {
+        "sort-packages": true
+    }
+}

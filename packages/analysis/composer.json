@@ -1,0 +1,39 @@
+{
+    "name": "minspec/symantics-analysis",
+    "description": "Static extraction, semantic resolution, standalone CLI and stdio LSP for Symantics.",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": ">=8.4",
+        "minspec/symantics-attributes": "^0.1",
+        "nikic/php-parser": "^5.8",
+        "symfony/config": "^8.2",
+        "symfony/console": "^8.2"
+    },
+    "suggest": {
+        "twig/twig": "Enable Twig template route, fragment and Live Component extraction"
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^13.5",
+        "twig/twig": "^3.21 || ^4.0@beta"
+    },
+    "bin": [
+        "bin/symantics"
+    ],
+    "autoload": {
+        "psr-4": {
+            "Minspec\\Symantics\\Analysis\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Minspec\\Symantics\\Analysis\\Tests\\": "tests/"
+        }
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "scripts": {
+        "test": "@php vendor/bin/phpunit -c phpunit.xml.dist"
+    }
+}

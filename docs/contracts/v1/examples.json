@@ -1,0 +1,114 @@
+{
+  "contract_version": 1,
+  "exit_codes": {
+    "ok": 0,
+    "invalid_request": 2,
+    "stale_snapshot": 3,
+    "trust_refused": 4,
+    "tool_failure": 5
+  },
+  "diagnostic_codes": [
+    "domain.unavailable",
+    "marker.invalid",
+    "carrier.invalid",
+    "carrier.target_or_repeat",
+    "argument.invalid",
+    "value.nonliteral",
+    "value.outside_profile",
+    "php.parse",
+    "php.receiver",
+    "route.name_unknown",
+    "route.prefix_unknown",
+    "twig.dynamic",
+    "twig.unavailable",
+    "source.missing",
+    "fragment.mismatch",
+    "translation.placeholder_missing",
+    "runtime.unavailable"
+  ],
+  "examples": {
+    "discover": {
+      "request": {
+        "command": ["symantics", "discover", "--project-root=/workspace/app", "--format=json"]
+      },
+      "response": {
+        "version": 1,
+        "ok": true,
+        "operation": "discover",
+        "scope": { "application": "app", "environment": "dev", "view": "source" },
+        "snapshot": "0000000000000000000000000000000000000000000000000000000000000000",
+        "config": {
+          "sources": ["src", "templates", "translations", "config"],
+          "precedence": ["defaults", "workspace", "invocation"],
+          "trust": { "project_code_execution": "denied" }
+        },
+        "domains": ["demo.icon", "demo.panel", "symfony.route"],
+        "carriers": [],
+        "providers": {
+          "php_attributes": { "available": true, "version": "1", "reason": null },
+          "symfony_routes": { "available": true, "version": "1", "reason": null },
+          "twig": { "available": false, "version": null, "reason": "twig/twig is not installed" }
+        },
+        "diagnostics": [],
+        "unavailable_inputs": []
+      }
+    },
+    "resolve": {
+      "request": {
+        "command": ["symantics", "resolve", "--project-root=/workspace/app", "--format=json", "--stdin-json"],
+        "stdin": {
+          "expected_snapshot": "0000000000000000000000000000000000000000000000000000000000000000",
+          "key": { "domain": "demo.panel", "value": "checkout" }
+        }
+      },
+      "response": {
+        "version": 1,
+        "ok": true,
+        "operation": "resolve",
+        "result": {
+          "version": 1,
+          "scope": { "application": "app", "environment": "dev", "view": "source" },
+          "snapshot": "0000000000000000000000000000000000000000000000000000000000000000",
+          "key": { "domain": "demo.panel", "value": "checkout" },
+          "state": "resolved",
+          "gaps": { "definitions": [], "references": [] },
+          "definitions": [
+            {
+              "owner": "Acme\\App\\CheckoutPanel",
+              "file": "src/Panel/CheckoutPanel.php",
+              "rule": "attribute:Acme\\Vocabulary\\AsPanel::$name",
+              "line": 7,
+              "bytes": [140, 150],
+              "ordinal": 0
+            }
+          ],
+          "references": [
+            {
+              "owner": "Acme\\App\\ShopController::show",
+              "file": "src/Controller/ShopController.php",
+              "rule": "attribute:Acme\\Vocabulary\\Opens::$panel",
+              "line": 14,
+              "bytes": [320, 330],
+              "ordinal": 0
+            }
+          ]
+        },
+        "binding": null,
+        "rule_path": ["attribute:Acme\\Vocabulary\\AsPanel::$name"]
+      }
+    },
+    "stale_error": {
+      "exit_code": 3,
+      "response": {
+        "version": 1,
+        "ok": false,
+        "error": {
+          "code": "stale_snapshot",
+          "message": "Expected snapshot does not match current workspace snapshot; rediscover before resolving.",
+          "expected_snapshot": "1111111111111111111111111111111111111111111111111111111111111111",
+          "current_snapshot": "2222222222222222222222222222222222222222222222222222222222222222"
+        }
+      }
+    }
+  }
+}
