@@ -275,6 +275,17 @@
       "green_commit": "43763f571393ef70d0ff1fae757ddc08465ef250",
       "red_assertion": "SYM-16.cue_inventory_valid",
       "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-16", "--driver", "proof"]
+    },
+    {
+      "join": "join-4",
+      "guarantee": "SYM-18::audit - Independent reconciler rejects omitted, duplicated, skipped, misattributed receipts and wrong fault assertions while preserving healthy control",
+      "scenario_id": "SYM-18",
+      "driver": "audit",
+      "prior_product_sha": "a320aa113bca30c5814153b0e007009eb3a6ee28",
+      "red_commit": "433adfb13f6f579072806c3c7c811f79e331b54a",
+      "green_commit": "b4ce046b5e58bb2665d2f8670a55f06cb9363218",
+      "red_assertion": "SYM-18.reject_omitted_execution",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-18", "--driver", "audit"]
     }
   ]
 }
