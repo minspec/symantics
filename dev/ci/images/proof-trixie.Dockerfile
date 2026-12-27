@@ -1,12 +1,12 @@
 # syntax=docker/dockerfile:1.7
-ARG DEBIAN_IMAGE=docker.io/library/debian:trixie-slim@sha256:56244f212769b6f0f0209e2f23e62f3b5f4b3e5b3f856d72b9c79b5cc5b12345
+ARG DEBIAN_IMAGE=docker.io/library/debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+ARG RUST_IMAGE=docker.io/library/rust:1.99-trixie@sha256:8a4e90c7946b74626488b1446f712c0fe0ed1a596cbd3d871684bc9c5433ae07
 ARG CUE_VERSION=v0.17.1
-ARG CUE_SHA256=
 ARG RATTLE_REV=3237c1496bb7566637d2bacf51c67d8c984d4e56
 ARG ANTT_RUST_TOOLCHAIN=nightly-2026-08-15
 ARG CARGO_BUILD_JOBS=2
 
-FROM docker.io/library/rust:1.99-trixie AS antt-builder
+FROM ${RUST_IMAGE} AS antt-builder
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
@@ -32,7 +32,7 @@ RUN git init /opt/rattle \
     && install -m 0755 target/release/antt-core /usr/local/bin/antt-core \
     && cp -rL /opt/rattle/antt/lib /opt/antt-lib
 
-FROM docker.io/library/debian:trixie-slim
+FROM ${DEBIAN_IMAGE}
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
