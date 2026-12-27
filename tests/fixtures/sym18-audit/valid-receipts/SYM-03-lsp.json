@@ -1,0 +1,32 @@
+{
+    "execution_id": "SYM-03::lsp",
+    "scenario_id": "SYM-03",
+    "driver": "lsp",
+    "status": "passed",
+    "assertion_id": null,
+    "expected": null,
+    "observed": null,
+    "failure_class": null,
+    "failure_message": null,
+    "steps_reached": [
+        "Given an installed fixture package declares \"demo.panel\" and \"demo.icon\" with a shared value \"checkout\"",
+        "And Opens references a panel and a route through two marked constructor parameters",
+        "And the application uses an import alias for Opens and reverses the named arguments",
+        "When I ask for the declaration at the panel argument through the selected public driver",
+        "Then the unique target is CheckoutPanel at the independently recorded source site",
+        "And the icon declaration has no use at that site",
+        "And introducing an unrelated vocabulary needs no modification to the analyzer"
+    ],
+    "positive_controls": {
+        "lsp_initialize_handshake": {
+            "passed": true,
+            "detail": {
+                "server_name": "symantics-lsp",
+                "position_encoding": "utf-16"
+            }
+        }
+    },
+    "duration_seconds": 2.18,
+    "candidate_sha": "4f8b2c19e0d3a756c4b1e8f290a6d3c5e7f1a2b4",
+    "recorded_at": "2026-12-27T18:00:04+00:00"
+}

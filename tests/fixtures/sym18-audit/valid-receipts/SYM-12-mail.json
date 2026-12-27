@@ -1,0 +1,38 @@
+{
+    "execution_id": "SYM-12::mail",
+    "scenario_id": "SYM-12",
+    "driver": "mail",
+    "status": "passed",
+    "assertion_id": null,
+    "expected": null,
+    "observed": null,
+    "failure_class": null,
+    "failure_message": null,
+    "steps_reached": [
+        "Given a clean successful notification journey",
+        "When the fixture changes only the Twig anchor prefix from \"comment_\" to \"reply_\"",
+        "Then the POST still redirects and the new text still appears",
+        "And the captured link no longer targets that row",
+        "And Symantics reports the two incompatible fragment constructions with both locations",
+        "When I restore the template and refresh",
+        "Then the link reaches the new comment and the mismatch disappears"
+    ],
+    "positive_controls": {
+        "upstream_blog_controller_test": {
+            "passed": true,
+            "detail": {
+                "exitCode": 0
+            }
+        },
+        "demo_cli_discover": {
+            "passed": true,
+            "detail": {
+                "snapshot": "snap-sym12-mail-001",
+                "twig_available": true
+            }
+        }
+    },
+    "duration_seconds": 6.74,
+    "candidate_sha": "4f8b2c19e0d3a756c4b1e8f290a6d3c5e7f1a2b4",
+    "recorded_at": "2026-12-27T18:00:15+00:00"
+}

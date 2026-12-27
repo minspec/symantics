@@ -17,6 +17,7 @@ use Behat\Step\When;
 use Behat\Testwork\Tester\Result\ExceptionResult;
 use Minspec\Symantics\Drivers\ArtifactRepositoryBuilder;
 use Minspec\Symantics\Drivers\AssertionFailure;
+use Minspec\Symantics\Drivers\AuditDriver;
 use Minspec\Symantics\Drivers\CliDriver;
 use Minspec\Symantics\Drivers\ContractSchemaValidator;
 use Minspec\Symantics\Drivers\DemoBrowserDriver;
@@ -50,6 +51,7 @@ final class ExperienceContext implements Context
     private MateDriver $mate;
     private RetrievalDriver $retrieval;
     private ProofDriver $proof;
+    private AuditDriver $audit;
     private SourceSiteLocator $siteLocator;
     private ContractSchemaValidator $schemaValidator;
     private ReceiptRecorder $receipt;
@@ -100,6 +102,7 @@ final class ExperienceContext implements Context
         $this->mate = new MateDriver($this->workspaces, $this->artifacts);
         $this->retrieval = new RetrievalDriver($this->repoRoot);
         $this->proof = new ProofDriver($this->repoRoot);
+        $this->audit = new AuditDriver($this->repoRoot, $this->workspaces);
         $this->siteLocator = new SourceSiteLocator();
         $this->schemaValidator = new ContractSchemaValidator($this->repoRoot);
         $this->receipt = new ReceiptRecorder($this->repoRoot);
@@ -5346,6 +5349,151 @@ PHP . "\n");
 
         $this->proof->assertMissingReceiptRejected($report, 'SYM-16');
         $this->proof->assertDistinctEvidenceCategories($report, 'SYM-16.final_evidence');
+    }
+
+    // -------------------------------------------------------------------------
+    // SYM-18: A green summary cannot hide a missing experience
+    // -------------------------------------------------------------------------
+
+    #[Given('an independent miniature execution plan with a passing set of synthetic raw records')]
+    public function givenIndependentMiniaturePlanWithPassingSyntheticRecords(): void
+    {
+        $fixtures = $this->audit->loadFixtures();
+        $this->receipt->recordPositiveControl('sym18_independent_fixtures_loaded', true, [
+            'execution_ids' => array_keys($fixtures['receipts']),
+            'candidate_sha' => $fixtures['candidate_sha'],
+            'fault_designated_assertion' => $fixtures['fault_report']['designated_assertion'],
+        ]);
+
+        // Positive control: complete valid receipt set (with and without valid fault report)
+        // must be accepted by tests/verifier/reconcile.py with exit 0 and ok=true.
+        $controlFull = $this->audit->runCompleteValid($fixtures, true, 'complete_valid');
+        $controlReceiptsOnly = $this->audit->runCompleteValid($fixtures, false, 'complete_valid_receipts_only');
+
+        try {
+            $this->audit->assertCompleteValidAccepted($controlFull, 'SYM-18.positive_control_complete_valid', false);
+            $this->audit->assertCompleteValidAccepted($controlReceiptsOnly, 'SYM-18.positive_control_complete_valid_receipts_only', false);
+        } catch (AssertionFailure $e) {
+            $this->receipt->recordPositiveControl('reconcile_complete_valid_control', false, [
+                'full_exitCode' => $controlFull['exitCode'],
+                'full_ok' => $controlFull['json']['ok'] ?? null,
+                'receipts_only_exitCode' => $controlReceiptsOnly['exitCode'],
+                'receipts_only_ok' => $controlReceiptsOnly['json']['ok'] ?? null,
+            ]);
+            throw $e;
+        }
+
+        $this->receipt->recordPositiveControl('reconcile_complete_valid_control', true, [
+            'full_exitCode' => $controlFull['exitCode'],
+            'full_ok' => $controlFull['json']['ok'],
+            'full_verdict' => $controlFull['json']['verdict'],
+            'receipts_only_exitCode' => $controlReceiptsOnly['exitCode'],
+            'receipts_only_ok' => $controlReceiptsOnly['json']['ok'],
+        ]);
+
+        $this->driverState['sym18_fixtures'] = $fixtures;
+        $this->driverState['sym18_control_full'] = $controlFull;
+        $this->driverState['sym18_control_receipts_only'] = $controlReceiptsOnly;
+    }
+
+    #[When('I separately omit, duplicate, skip or misattribute one execution')]
+    public function whenSeparatelyOmitDuplicateSkipOrMisattributeOneExecution(): void
+    {
+        /** @var array<string, mixed> $fixtures */
+        $fixtures = $this->driverState['sym18_fixtures'] ?? throw new RuntimeException('Missing SYM-18 fixtures.');
+
+        $this->driverState['sym18_mutations'] = [
+            'omitted_execution' => $this->audit->runOmittedExecution($fixtures),
+            'duplicated_execution' => $this->audit->runDuplicatedExecution($fixtures),
+            'skipped_execution' => $this->audit->runSkippedExecution($fixtures),
+            'misattributed_execution' => $this->audit->runMisattributedExecution($fixtures),
+            'misattributed_candidate_sha' => $this->audit->runMismatchedCandidateSha($fixtures),
+            'wrong_fault_assertion' => $this->audit->runWrongFaultAssertion($fixtures),
+            'unhealthy_fault_calibration' => $this->audit->runUnhealthyFaultCalibration($fixtures),
+        ];
+    }
+
+    #[Then('the independent verifier rejects each set with the offending identity')]
+    public function thenIndependentVerifierRejectsEachSetWithOffendingIdentity(): void
+    {
+        /** @var array<string, array<string, mixed>> $mutations */
+        $mutations = $this->driverState['sym18_mutations'] ?? throw new RuntimeException('Missing SYM-18 mutation runs.');
+
+        $this->audit->assertExecutionMutationRejected(
+            run: $mutations['omitted_execution'],
+            expectedOffendingId: 'SYM-03::lsp',
+            healthyIds: ['SYM-03::cli', 'SYM-07::cli', 'SYM-12::mail'],
+            assertionId: 'SYM-18.reject_omitted_execution',
+            description: 'Independent verifier must reject omitted execution (deleted SYM-03-lsp.json) with non-zero exit, ok=false, and offending_ids containing SYM-03::lsp',
+        );
+
+        $this->audit->assertExecutionMutationRejected(
+            run: $mutations['duplicated_execution'],
+            expectedOffendingId: 'SYM-03::cli',
+            healthyIds: ['SYM-03::lsp', 'SYM-07::cli', 'SYM-12::mail'],
+            assertionId: 'SYM-18.reject_duplicated_execution',
+            description: 'Independent verifier must reject duplicated execution (SYM-03::cli emitted twice) with non-zero exit, ok=false, and offending_ids containing SYM-03::cli',
+        );
+
+        $this->audit->assertExecutionMutationRejected(
+            run: $mutations['skipped_execution'],
+            expectedOffendingId: 'SYM-07::cli',
+            healthyIds: ['SYM-03::cli', 'SYM-03::lsp', 'SYM-12::mail'],
+            assertionId: 'SYM-18.reject_skipped_execution',
+            description: 'Independent verifier must reject skipped execution (SYM-07::cli status="skipped") with non-zero exit, ok=false, and offending_ids containing SYM-07::cli',
+        );
+
+        $this->audit->assertExecutionMutationRejected(
+            run: $mutations['misattributed_execution'],
+            expectedOffendingId: 'SYM-12::mail',
+            healthyIds: ['SYM-03::cli', 'SYM-03::lsp', 'SYM-07::cli'],
+            assertionId: 'SYM-18.reject_misattributed_execution',
+            description: 'Independent verifier must reject misattributed execution (driver="cli" cloned inside SYM-12::mail slot) with non-zero exit, ok=false, and offending_ids containing SYM-12::mail',
+        );
+
+        $this->audit->assertExecutionMutationRejected(
+            run: $mutations['misattributed_candidate_sha'],
+            expectedOffendingId: 'SYM-12::mail',
+            healthyIds: ['SYM-03::cli', 'SYM-03::lsp', 'SYM-07::cli'],
+            assertionId: 'SYM-18.reject_misattributed_candidate_sha',
+            description: 'Independent verifier must reject receipt with mismatched candidate_sha for SYM-12::mail with non-zero exit, ok=false, and offending_ids containing SYM-12::mail',
+        );
+    }
+
+    #[Then('it rejects a fault run that fails at an unrelated assertion')]
+    public function thenVerifierRejectsFaultRunFailingAtUnrelatedAssertion(): void
+    {
+        /** @var array<string, array<string, mixed>> $mutations */
+        $mutations = $this->driverState['sym18_mutations'] ?? throw new RuntimeException('Missing SYM-18 mutation runs.');
+
+        $this->audit->assertFaultMutationRejected(
+            run: $mutations['wrong_fault_assertion'],
+            healthyIds: AuditDriver::EXPECTED_EXECUTION_IDS,
+            assertionId: 'SYM-18.reject_wrong_fault_assertion',
+            description: 'Independent verifier must reject fault calibration failing at SYM-05.unrelated_setup_error instead of designated SYM-05.show_route_resolved_with_3_refs',
+        );
+
+        $this->audit->assertFaultMutationRejected(
+            run: $mutations['unhealthy_fault_calibration'],
+            healthyIds: AuditDriver::EXPECTED_EXECUTION_IDS,
+            assertionId: 'SYM-18.reject_unhealthy_fault_calibration',
+            description: 'Independent verifier must reject fault calibration with fault_loaded=false, controls_passed=false, or restored=false',
+        );
+    }
+
+    #[Then('the original complete run still passes')]
+    public function thenOriginalCompleteRunStillPasses(): void
+    {
+        /** @var array<string, mixed> $fixtures */
+        $fixtures = $this->driverState['sym18_fixtures'] ?? throw new RuntimeException('Missing SYM-18 fixtures.');
+
+        $this->audit->assertFixtureImmutable($fixtures, 'SYM-18.fixtures_immutable');
+
+        $replayFull = $this->audit->runCompleteValid($fixtures, true, 'complete_valid_replay');
+        $replayReceiptsOnly = $this->audit->runCompleteValid($fixtures, false, 'complete_valid_receipts_only_replay');
+
+        $this->audit->assertCompleteValidAccepted($replayFull, 'SYM-18.original_complete_run_passes', true);
+        $this->audit->assertCompleteValidAccepted($replayReceiptsOnly, 'SYM-18.original_complete_receipts_only_passes', true);
     }
 
     // -------------------------------------------------------------------------
