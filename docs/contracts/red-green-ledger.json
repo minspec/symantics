@@ -253,6 +253,28 @@
       "green_commit": "afcacdf9373b946d5c521b15c5fd4a4c1d8db8d0",
       "red_assertion": "SYM-14.mutated.explain_live_search_chain_present",
       "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-14", "--driver", "browser"]
+    },
+    {
+      "join": "join-4",
+      "guarantee": "SYM-15::search - Blinded 4-arm retrieval comparison (FTS5/vector/hybrid/hybrid+graph) with real frozen Ollama embeddings, zero distractor edges, and disabled-embeddings fallback",
+      "scenario_id": "SYM-15",
+      "driver": "search",
+      "prior_product_sha": "fa20fa9b9f281f3be5df8229f968703f84bac571",
+      "red_commit": "7ac9d1a3db97d7aa646a36643260eb7bdbeaf464",
+      "green_commit": "43763f571393ef70d0ff1fae757ddc08465ef250",
+      "red_assertion": "SYM-15.required_arms_present",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-15", "--driver", "search"]
+    },
+    {
+      "join": "join-4",
+      "guarantee": "SYM-16::proof - CUE inventory validation, bidirectional CLI reconciliation, AnTT uniqueness proof + antt-core slow-kernel replay, owner-collapse counterexample rejection",
+      "scenario_id": "SYM-16",
+      "driver": "proof",
+      "prior_product_sha": "fa20fa9b9f281f3be5df8229f968703f84bac571",
+      "red_commit": "7ac9d1a3db97d7aa646a36643260eb7bdbeaf464",
+      "green_commit": "43763f571393ef70d0ff1fae757ddc08465ef250",
+      "red_assertion": "SYM-16.cue_inventory_valid",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-16", "--driver", "proof"]
     }
   ]
 }
