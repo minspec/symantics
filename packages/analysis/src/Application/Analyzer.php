@@ -9,6 +9,7 @@ use Minspec\Symantics\Analysis\Config\ConfigException;
 use Minspec\Symantics\Analysis\Config\WorkspaceConfigLoader;
 use Minspec\Symantics\Analysis\Domain\FactRole;
 use Minspec\Symantics\Analysis\Domain\Gap;
+use Minspec\Symantics\Analysis\Domain\LookupResult;
 use Minspec\Symantics\Analysis\Domain\LookupState;
 use Minspec\Symantics\Analysis\Domain\Resolver;
 use Minspec\Symantics\Analysis\Domain\SemanticKey;
@@ -66,6 +67,11 @@ final class Analyzer
                 'reason' => $config->providers['symfony_routes'] ? null : 'Disabled in configuration',
             ],
             'twig' => TwigTemplateExtractor::providerStatus($config->providers['twig']),
+            'runtime' => [
+                'available' => false,
+                'version' => null,
+                'reason' => 'Static analysis runs without booting project runtime',
+            ],
         ];
 
         try {
@@ -145,6 +151,11 @@ final class Analyzer
             diagnostics: $diagnostics,
             unavailableInputs: $unavailableInputs,
         );
+    }
+
+    public function resolveIndexKey(SourceIndex $index, SemanticKey $key): LookupResult
+    {
+        return $this->resolver->resolve($index->snapshotFacts, $key);
     }
 
     /**

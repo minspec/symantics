@@ -30,6 +30,7 @@ final class ResolveCommand extends AbstractSymanticsCommand
     {
         return $this->runOperation($input, $output, function () use ($input): array {
             $stdin = $this->readStdinPayload($input);
+            $this->assertExecutionTrust($stdin);
             $projectRoot = (string) $input->getOption('project-root');
             $app = $this->resolveStringOption($input, 'app', $stdin, 'application', 'app');
             $env = $this->resolveStringOption($input, 'env', $stdin, 'environment', 'env');

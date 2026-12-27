@@ -20,6 +20,6 @@ final class SymanticsApplication extends Application
         $this->addCommand(new DiscoverCommand($instance));
         $this->addCommand(new ResolveCommand($instance));
         $this->addCommand(new ExplainCommand($instance));
-        $this->addCommand(new LspCommand());
+        $this->addCommand(new LspCommand($instance));
     }
 }

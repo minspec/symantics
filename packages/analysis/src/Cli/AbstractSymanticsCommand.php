@@ -8,6 +8,7 @@ use JsonException;
 use Minspec\Symantics\Analysis\Application\Analyzer;
 use Minspec\Symantics\Analysis\Application\InvalidRequestException;
 use Minspec\Symantics\Analysis\Application\StaleSnapshotException;
+use Minspec\Symantics\Analysis\Application\TrustRefusedException;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
@@ -99,6 +100,21 @@ abstract class AbstractSymanticsCommand extends Command
     /**
      * @param array<string, mixed> $stdin
      */
+    protected function assertExecutionTrust(array $stdin): void
+    {
+        $useProjectBinary = ($stdin['use_project_binary'] ?? false) === true;
+        $allowProjectExecution = ($stdin['allow_project_execution'] ?? false) === true;
+
+        if ($useProjectBinary && !$allowProjectExecution) {
+            throw new TrustRefusedException(
+                'Refusing to launch project-local binary because allow_project_execution is not explicitly granted.',
+            );
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $stdin
+     */
     protected function resolveStringOption(InputInterface $input, string $option, array $stdin, string ...$stdinKeys): ?string
     {
         $cliVal = $input->getOption($option);
@@ -140,6 +156,16 @@ abstract class AbstractSymanticsCommand extends Command
             $this->writeSuccess($output, $format, $payload);
 
             return CliExitCodes::OK;
+        } catch (TrustRefusedException $e) {
+            $this->writeError(
+                output: $output,
+                format: $format,
+                code: 'trust_refused',
+                message: $e->getMessage(),
+                details: $e->details !== [] ? $e->details : null,
+            );
+
+            return CliExitCodes::TRUST_REFUSED;
         } catch (StaleSnapshotException $e) {
             $this->writeError(
                 output: $output,
