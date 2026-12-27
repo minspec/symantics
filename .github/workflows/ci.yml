@@ -1,0 +1,1234 @@
+name: Symantics CI
+
+on:
+  pull_request: {}
+  push:
+    branches:
+      - main
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PHP_85_IMAGE: docker.io/library/php:8.5-cli-trixie@sha256:50956f094e90a716d43bea28087d447555ad80510e386ab8c9c10d8c70d781a9
+  PHP_84_IMAGE: docker.io/library/php:8.4-cli-trixie@sha256:d651ca5519da2540f5c7c90488f6e6296a8a768abe6d379a6f53b73d5c413b89
+  DEMO_COMMIT: 2057831c670e25acfd093d3bf07ed4646f0f37fd
+  RATTLE_REV: 3237c1496bb7566637d2bacf51c67d8c984d4e56
+  ANTT_RUST_TOOLCHAIN: nightly-2026-08-15
+  CUE_VERSION: v0.17.1
+
+jobs:
+  inventory-build:
+    name: Inventory and artifact build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      candidate_sha: ${{ steps.meta.outputs.candidate_sha }}
+      planned_count: ${{ steps.meta.outputs.planned_count }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Cache Debian Trixie PHP 8.5 image layers
+        id: cache-php85
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/buildx-cache/php85
+          key: buildx-php85-v1-${{ hashFiles('dev/ci/images/php-trixie.Dockerfile') }}
+
+      - name: Build Debian Trixie PHP 8.5 image
+        env:
+          CACHE_HIT: ${{ steps.cache-php85.outputs.cache-hit }}
+        run: |
+          mkdir -p /tmp/buildx-cache/php85 /tmp/buildx-cache-new/php85
+          CACHE_ARGS=()
+          if [ -f /tmp/buildx-cache/php85/index.json ]; then
+            CACHE_ARGS+=(--cache-from "type=local,src=/tmp/buildx-cache/php85")
+          fi
+          if [ "${CACHE_HIT}" != "true" ]; then
+            CACHE_ARGS+=(--cache-to "type=local,dest=/tmp/buildx-cache-new/php85,mode=max")
+          fi
+          docker buildx build \
+            --file dev/ci/images/php-trixie.Dockerfile \
+            --build-arg "PHP_IMAGE=${PHP_85_IMAGE}" \
+            "${CACHE_ARGS[@]}" \
+            --tag symantics-php-8.5:trixie \
+            --load \
+            dev/ci/images
+          if [ "${CACHE_HIT}" != "true" ]; then
+            rm -rf /tmp/buildx-cache/php85
+            mv /tmp/buildx-cache-new/php85 /tmp/buildx-cache/php85
+          fi
+
+      - name: Expand plan, validate boundaries, and build package distributions
+        run: |
+          mkdir -p out/ci-plan out/ci-artifacts
+          docker run --rm \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            -v "${GITHUB_WORKSPACE}:/workspace" \
+            -v "${GITHUB_WORKSPACE}/out/ci-plan:/opt/symantics-plan" \
+            -v "${GITHUB_WORKSPACE}/out/ci-artifacts:/opt/symantics-artifacts" \
+            symantics-php-8.5:trixie \
+            bash -euo pipefail -c '
+              trap "chown -R \"${HOST_UID}:${HOST_GID}\" /opt/symantics-plan /opt/symantics-artifacts 2>/dev/null || true" EXIT
+              git config --global --add safe.directory "*"
+              python3 /workspace/tests/verifier/plan.py --out /opt/symantics-plan/plan.json
+              python3 /workspace/tools/symantics-ci.py check-architecture
+              python3 /workspace/tools/symantics-ci.py check-attribution
+              python3 /workspace/tools/symantics-ci.py build-artifacts \
+                --out /opt/symantics-artifacts \
+                --version 0.1.0 \
+                --include-mate
+              cp /opt/symantics-artifacts/manifest.json /opt/symantics-plan/manifest.json
+            '
+
+      - name: Record candidate metadata
+        id: meta
+        run: |
+          CANDIDATE_SHA="$(git rev-parse HEAD)"
+          PLANNED_COUNT="$(python3 -c 'import json; print(json.load(open("out/ci-plan/plan.json"))["execution_count"])')"
+          echo "candidate_sha=${CANDIDATE_SHA}" >> "${GITHUB_OUTPUT}"
+          echo "planned_count=${PLANNED_COUNT}" >> "${GITHUB_OUTPUT}"
+          echo "Candidate SHA: ${CANDIDATE_SHA} (${PLANNED_COUNT} planned executions)"
+
+      - name: Upload execution plan and build manifest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: symantics-plan
+          path: out/ci-plan/
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload versioned package artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: symantics-artifacts
+          path: out/ci-artifacts/
+          retention-days: 14
+          if-no-files-found: error
+
+  fast-checks:
+    name: Fast checks (PHP ${{ matrix.php }})
+    needs: [inventory-build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - php: '8.5'
+            cache_tag: php85
+            php_image: docker.io/library/php:8.5-cli-trixie@sha256:50956f094e90a716d43bea28087d447555ad80510e386ab8c9c10d8c70d781a9
+          - php: '8.4'
+            cache_tag: php84
+            php_image: docker.io/library/php:8.4-cli-trixie@sha256:d651ca5519da2540f5c7c90488f6e6296a8a768abe6d379a6f53b73d5c413b89
+    steps:
+      - name: Checkout full history for replay
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Cache Debian Trixie PHP ${{ matrix.php }} image layers
+        id: cache-php
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/buildx-cache/${{ matrix.cache_tag }}
+          key: buildx-${{ matrix.cache_tag }}-v1-${{ hashFiles('dev/ci/images/php-trixie.Dockerfile') }}
+
+      - name: Cache Composer downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/composer-cache
+          key: composer-trixie-${{ matrix.cache_tag }}-${{ hashFiles('packages/*/composer.json', 'tests/composer.lock', 'research/retrieval/composer.lock') }}
+          restore-keys: |
+            composer-trixie-${{ matrix.cache_tag }}-
+
+      - name: Build Debian Trixie PHP ${{ matrix.php }} image
+        env:
+          PHP_IMAGE_REF: ${{ matrix.php_image }}
+          CACHE_TAG: ${{ matrix.cache_tag }}
+          PHP_VER: ${{ matrix.php }}
+          CACHE_HIT: ${{ steps.cache-php.outputs.cache-hit }}
+        run: |
+          mkdir -p "/tmp/buildx-cache/${CACHE_TAG}" "/tmp/buildx-cache-new/${CACHE_TAG}"
+          CACHE_ARGS=()
+          if [ -f "/tmp/buildx-cache/${CACHE_TAG}/index.json" ]; then
+            CACHE_ARGS+=(--cache-from "type=local,src=/tmp/buildx-cache/${CACHE_TAG}")
+          fi
+          if [ "${CACHE_HIT}" != "true" ]; then
+            CACHE_ARGS+=(--cache-to "type=local,dest=/tmp/buildx-cache-new/${CACHE_TAG},mode=max")
+          fi
+          docker buildx build \
+            --file dev/ci/images/php-trixie.Dockerfile \
+            --build-arg "PHP_IMAGE=${PHP_IMAGE_REF}" \
+            "${CACHE_ARGS[@]}" \
+            --tag "symantics-php-${PHP_VER}:trixie" \
+            --load \
+            dev/ci/images
+          if [ "${CACHE_HIT}" != "true" ]; then
+            rm -rf "/tmp/buildx-cache/${CACHE_TAG}"
+            mv "/tmp/buildx-cache-new/${CACHE_TAG}" "/tmp/buildx-cache/${CACHE_TAG}"
+          fi
+
+      - name: Run package isolation, prefer-lowest, extraction rehearsal, boundaries, and RED->GREEN replay
+        env:
+          PHP_VER: ${{ matrix.php }}
+        run: |
+          mkdir -p /tmp/composer-cache
+          docker run --rm \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            -e COMPOSER_CACHE_DIR=/tmp/composer-cache \
+            -v "${GITHUB_WORKSPACE}:/workspace" \
+            -v /tmp/composer-cache:/tmp/composer-cache \
+            "symantics-php-${PHP_VER}:trixie" \
+            bash -euo pipefail -c '
+              trap "chown -R \"${HOST_UID}:${HOST_GID}\" /tmp/composer-cache 2>/dev/null || true" EXIT
+              git config --global --add safe.directory "*"
+              python3 /workspace/tools/symantics-ci.py check-architecture
+              python3 /workspace/tools/symantics-ci.py check-attribution
+              python3 /workspace/tools/symantics-ci.py test-packages
+              python3 /workspace/tools/symantics-ci.py test-packages --prefer-lowest
+              python3 /workspace/tools/symantics-ci.py rehearse-extraction
+              python3 /workspace/tools/symantics-ci.py replay-red-green --scenarios SYM-03::cli SYM-15::search
+            '
+
+  install:
+    name: Distribution install (SYM-01, SYM-02)
+    needs: [inventory-build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download package artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: symantics-artifacts
+          path: out/ci-artifacts
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Cache Debian Trixie PHP 8.5 image layers
+        id: cache-php85
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/buildx-cache/php85
+          key: buildx-php85-v1-${{ hashFiles('dev/ci/images/php-trixie.Dockerfile') }}
+
+      - name: Cache Composer and Symfony skeleton baseline
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /tmp/composer-cache
+            /tmp/symantics-skeleton-cache
+          key: composer-skel-php85-v1-${{ hashFiles('tests/composer.lock') }}
+          restore-keys: |
+            composer-skel-php85-v1-
+
+      - name: Build Debian Trixie PHP 8.5 image
+        run: |
+          mkdir -p /tmp/buildx-cache/php85
+          CACHE_ARGS=()
+          if [ -f /tmp/buildx-cache/php85/index.json ]; then
+            CACHE_ARGS+=(--cache-from "type=local,src=/tmp/buildx-cache/php85")
+          fi
+          docker buildx build \
+            --file dev/ci/images/php-trixie.Dockerfile \
+            --build-arg "PHP_IMAGE=${PHP_85_IMAGE}" \
+            "${CACHE_ARGS[@]}" \
+            --tag symantics-php-8.5:trixie \
+            --load \
+            dev/ci/images
+
+      - name: Run install driver scenarios
+        run: |
+          mkdir -p out/ci-receipts /tmp/composer-cache /tmp/symantics-skeleton-cache
+          docker run --rm \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            -e COMPOSER_CACHE_DIR=/tmp/composer-cache \
+            -v "${GITHUB_WORKSPACE}:/workspace" \
+            -v "${GITHUB_WORKSPACE}/out/ci-artifacts:/opt/symantics-artifacts:ro" \
+            -v "${GITHUB_WORKSPACE}/out/ci-receipts:/opt/symantics-receipts" \
+            -v /tmp/composer-cache:/tmp/composer-cache \
+            -v /tmp/symantics-skeleton-cache:/tmp/symantics-skeleton-cache \
+            symantics-php-8.5:trixie \
+            bash -euo pipefail -c '
+              trap "chown -R \"${HOST_UID}:${HOST_GID}\" /opt/symantics-receipts /tmp/composer-cache /tmp/symantics-skeleton-cache /workspace/tests/vendor 2>/dev/null || true" EXIT
+              git config --global --add safe.directory "*"
+              composer --working-dir=/workspace/tests install --no-interaction --no-progress --prefer-dist
+              python3 /workspace/tools/symantics-ci.py run-driver \
+                --driver install \
+                --receipt-dir /opt/symantics-receipts \
+                --artifacts-repo /opt/symantics-artifacts
+            '
+
+      - name: Upload install receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: receipts-install
+          path: out/ci-receipts/
+          retention-days: 14
+          if-no-files-found: warn
+
+  clients-cli-lsp-mate:
+    name: Clients (CLI, LSP, Mate)
+    needs: [inventory-build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download package artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: symantics-artifacts
+          path: out/ci-artifacts
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Cache Debian Trixie PHP 8.5 image layers
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/buildx-cache/php85
+          key: buildx-php85-v1-${{ hashFiles('dev/ci/images/php-trixie.Dockerfile') }}
+
+      - name: Cache Composer and Symfony skeleton baseline
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /tmp/composer-cache
+            /tmp/symantics-skeleton-cache
+          key: composer-clients-php85-v1-${{ hashFiles('tests/composer.lock', 'integrations/mate/composer.json') }}
+          restore-keys: |
+            composer-clients-php85-v1-
+            composer-skel-php85-v1-
+
+      - name: Build Debian Trixie PHP 8.5 image
+        run: |
+          mkdir -p /tmp/buildx-cache/php85
+          CACHE_ARGS=()
+          if [ -f /tmp/buildx-cache/php85/index.json ]; then
+            CACHE_ARGS+=(--cache-from "type=local,src=/tmp/buildx-cache/php85")
+          fi
+          docker buildx build \
+            --file dev/ci/images/php-trixie.Dockerfile \
+            --build-arg "PHP_IMAGE=${PHP_85_IMAGE}" \
+            "${CACHE_ARGS[@]}" \
+            --tag symantics-php-8.5:trixie \
+            --load \
+            dev/ci/images
+
+      - name: Run CLI, LSP, and Mate driver suites
+        run: |
+          mkdir -p out/ci-receipts /tmp/composer-cache /tmp/symantics-skeleton-cache
+          docker run --rm \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            -e COMPOSER_CACHE_DIR=/tmp/composer-cache \
+            -v "${GITHUB_WORKSPACE}:/workspace" \
+            -v "${GITHUB_WORKSPACE}/out/ci-artifacts:/opt/symantics-artifacts:ro" \
+            -v "${GITHUB_WORKSPACE}/out/ci-receipts:/opt/symantics-receipts" \
+            -v /tmp/composer-cache:/tmp/composer-cache \
+            -v /tmp/symantics-skeleton-cache:/tmp/symantics-skeleton-cache \
+            symantics-php-8.5:trixie \
+            bash -euo pipefail -c '
+              trap "chown -R \"${HOST_UID}:${HOST_GID}\" /opt/symantics-receipts /tmp/composer-cache /tmp/symantics-skeleton-cache /workspace/tests/vendor 2>/dev/null || true" EXIT
+              git config --global --add safe.directory "*"
+              composer --working-dir=/workspace/tests install --no-interaction --no-progress --prefer-dist
+              RC=0
+              for drv in cli lsp mate; do
+                python3 /workspace/tools/symantics-ci.py run-driver \
+                  --driver "${drv}" \
+                  --receipt-dir /opt/symantics-receipts \
+                  --artifacts-repo /opt/symantics-artifacts || RC=1
+              done
+              exit "${RC}"
+            '
+
+      - name: Upload CLI, LSP, and Mate receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: receipts-clients-cli-lsp-mate
+          path: out/ci-receipts/
+          retention-days: 14
+          if-no-files-found: warn
+
+  clients-serena:
+    name: Clients (Serena MCP)
+    needs: [inventory-build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download package artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: symantics-artifacts
+          path: out/ci-artifacts
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Cache Debian Trixie PHP 8.5 image layers
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/buildx-cache/php85
+          key: buildx-php85-v1-${{ hashFiles('dev/ci/images/php-trixie.Dockerfile') }}
+
+      - name: Cache Debian Trixie Serena image layers
+        id: cache-serena
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/buildx-cache/serena
+          key: buildx-serena-v1-${{ hashFiles('dev/ci/images/php-trixie.Dockerfile', 'dev/ci/images/serena-trixie.Dockerfile') }}
+
+      - name: Cache Composer and Symfony skeleton baseline
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /tmp/composer-cache
+            /tmp/symantics-skeleton-cache
+          key: composer-serena-php85-v1-${{ hashFiles('tests/composer.lock') }}
+          restore-keys: |
+            composer-serena-php85-v1-
+            composer-skel-php85-v1-
+
+      - name: Build Debian Trixie Serena image
+        env:
+          CACHE_HIT: ${{ steps.cache-serena.outputs.cache-hit }}
+        run: |
+          mkdir -p /tmp/buildx-cache/php85 /tmp/buildx-cache/serena /tmp/buildx-cache-new/serena /tmp/oci/php85
+          BASE_CACHE=()
+          if [ -f /tmp/buildx-cache/php85/index.json ]; then
+            BASE_CACHE+=(--cache-from "type=local,src=/tmp/buildx-cache/php85")
+          fi
+          docker buildx build \
+            --file dev/ci/images/php-trixie.Dockerfile \
+            --build-arg "PHP_IMAGE=${PHP_85_IMAGE}" \
+            "${BASE_CACHE[@]}" \
+            --output "type=oci,tar=false,dest=/tmp/oci/php85" \
+            dev/ci/images
+
+          SERENA_CACHE=()
+          if [ -f /tmp/buildx-cache/serena/index.json ]; then
+            SERENA_CACHE+=(--cache-from "type=local,src=/tmp/buildx-cache/serena")
+          fi
+          if [ "${CACHE_HIT}" != "true" ]; then
+            SERENA_CACHE+=(--cache-to "type=local,dest=/tmp/buildx-cache-new/serena,mode=max")
+          fi
+          docker buildx build \
+            --file dev/ci/images/serena-trixie.Dockerfile \
+            --build-context "symantics-php-8.5:trixie=oci-layout:///tmp/oci/php85" \
+            "${SERENA_CACHE[@]}" \
+            --tag symantics-serena:trixie \
+            --load \
+            dev/ci/images
+          if [ "${CACHE_HIT}" != "true" ]; then
+            rm -rf /tmp/buildx-cache/serena
+            mv /tmp/buildx-cache-new/serena /tmp/buildx-cache/serena
+          fi
+
+      - name: Run Serena MCP driver scenarios
+        run: |
+          mkdir -p out/ci-receipts /tmp/composer-cache /tmp/symantics-skeleton-cache
+          docker run --rm \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            -e COMPOSER_CACHE_DIR=/tmp/composer-cache \
+            -e SYMANTICS_SERENA_PYTHON=/opt/serena-env/bin/python \
+            -v "${GITHUB_WORKSPACE}:/workspace" \
+            -v "${GITHUB_WORKSPACE}/out/ci-artifacts:/opt/symantics-artifacts:ro" \
+            -v "${GITHUB_WORKSPACE}/out/ci-receipts:/opt/symantics-receipts" \
+            -v /tmp/composer-cache:/tmp/composer-cache \
+            -v /tmp/symantics-skeleton-cache:/tmp/symantics-skeleton-cache \
+            symantics-serena:trixie \
+            bash -euo pipefail -c '
+              trap "chown -R \"${HOST_UID}:${HOST_GID}\" /opt/symantics-receipts /tmp/composer-cache /tmp/symantics-skeleton-cache /workspace/tests/vendor 2>/dev/null || true" EXIT
+              git config --global --add safe.directory "*"
+              composer --working-dir=/workspace/tests install --no-interaction --no-progress --prefer-dist
+              python3 /workspace/tools/symantics-ci.py run-driver \
+                --driver serena \
+                --receipt-dir /opt/symantics-receipts \
+                --artifacts-repo /opt/symantics-artifacts
+            '
+
+      - name: Upload Serena receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: receipts-clients-serena
+          path: out/ci-receipts/
+          retention-days: 14
+          if-no-files-found: warn
+
+  framework-runtime-mail:
+    name: Framework (Runtime and Mail)
+    needs: [inventory-build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download package artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: symantics-artifacts
+          path: out/ci-artifacts
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Cache Debian Trixie PHP 8.4 image layers
+        id: cache-php84
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/buildx-cache/php84
+          key: buildx-php84-v1-${{ hashFiles('dev/ci/images/php-trixie.Dockerfile') }}
+
+      - name: Cache pinned Symfony Demo baseline
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/symantics-baselines/symfony-demo-ready
+          key: symfony-demo-baseline-php84-v1-${{ env.DEMO_COMMIT }}
+
+      - name: Cache Composer and Symfony skeleton baseline
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /tmp/composer-cache
+            /tmp/symantics-skeleton-cache
+          key: composer-framework-php84-v1-${{ hashFiles('tests/composer.lock') }}
+          restore-keys: |
+            composer-framework-php84-v1-
+
+      - name: Build Debian Trixie PHP 8.4 image
+        env:
+          CACHE_HIT: ${{ steps.cache-php84.outputs.cache-hit }}
+        run: |
+          mkdir -p /tmp/buildx-cache/php84 /tmp/buildx-cache-new/php84
+          CACHE_ARGS=()
+          if [ -f /tmp/buildx-cache/php84/index.json ]; then
+            CACHE_ARGS+=(--cache-from "type=local,src=/tmp/buildx-cache/php84")
+          fi
+          if [ "${CACHE_HIT}" != "true" ]; then
+            CACHE_ARGS+=(--cache-to "type=local,dest=/tmp/buildx-cache-new/php84,mode=max")
+          fi
+          docker buildx build \
+            --file dev/ci/images/php-trixie.Dockerfile \
+            --build-arg "PHP_IMAGE=${PHP_84_IMAGE}" \
+            "${CACHE_ARGS[@]}" \
+            --tag symantics-php-8.4:trixie \
+            --load \
+            dev/ci/images
+          if [ "${CACHE_HIT}" != "true" ]; then
+            rm -rf /tmp/buildx-cache/php84
+            mv /tmp/buildx-cache-new/php84 /tmp/buildx-cache/php84
+          fi
+
+      - name: Run runtime and mail driver scenarios
+        run: |
+          mkdir -p out/ci-receipts /tmp/composer-cache /tmp/symantics-skeleton-cache /tmp/symantics-baselines
+          docker run --rm \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            -e COMPOSER_CACHE_DIR=/tmp/composer-cache \
+            -e SYMANTICS_DEMO_BASELINE=/tmp/symantics-baselines/symfony-demo-ready \
+            -v "${GITHUB_WORKSPACE}:/workspace" \
+            -v "${GITHUB_WORKSPACE}/out/ci-artifacts:/opt/symantics-artifacts:ro" \
+            -v "${GITHUB_WORKSPACE}/out/ci-receipts:/opt/symantics-receipts" \
+            -v /tmp/composer-cache:/tmp/composer-cache \
+            -v /tmp/symantics-skeleton-cache:/tmp/symantics-skeleton-cache \
+            -v /tmp/symantics-baselines:/tmp/symantics-baselines \
+            symantics-php-8.4:trixie \
+            bash -euo pipefail -c '
+              trap "chown -R \"${HOST_UID}:${HOST_GID}\" /opt/symantics-receipts /tmp/composer-cache /tmp/symantics-skeleton-cache /tmp/symantics-baselines /workspace/tests/vendor 2>/dev/null || true" EXIT
+              git config --global --add safe.directory "*"
+              composer --working-dir=/workspace/tests install --no-interaction --no-progress --prefer-dist
+              RC=0
+              for drv in runtime mail; do
+                python3 /workspace/tools/symantics-ci.py run-driver \
+                  --driver "${drv}" \
+                  --receipt-dir /opt/symantics-receipts \
+                  --artifacts-repo /opt/symantics-artifacts || RC=1
+              done
+              exit "${RC}"
+            '
+
+      - name: Upload runtime and mail receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: receipts-framework-runtime-mail
+          path: out/ci-receipts/
+          retention-days: 14
+          if-no-files-found: warn
+
+  browser:
+    name: Browser (Playwright Chromium on Symfony Demo)
+    needs: [inventory-build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download package artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: symantics-artifacts
+          path: out/ci-artifacts
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Cache Debian Trixie PHP 8.4 image layers
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/buildx-cache/php84
+          key: buildx-php84-v1-${{ hashFiles('dev/ci/images/php-trixie.Dockerfile') }}
+
+      - name: Cache Debian Trixie Browser image layers
+        id: cache-browser
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/buildx-cache/browser
+          key: buildx-browser-v1-${{ hashFiles('dev/ci/images/php-trixie.Dockerfile', 'dev/ci/images/browser-trixie.Dockerfile') }}
+
+      - name: Cache pinned Symfony Demo baseline
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/symantics-baselines/symfony-demo-ready
+          key: symfony-demo-baseline-php84-v1-${{ env.DEMO_COMMIT }}
+
+      - name: Cache Composer and npm downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /tmp/composer-cache
+            /tmp/npm-cache
+          key: browser-deps-php84-v1-${{ hashFiles('tests/composer.lock', 'tests/browser/package-lock.json') }}
+          restore-keys: |
+            browser-deps-php84-v1-
+
+      - name: Build Debian Trixie Browser image
+        env:
+          CACHE_HIT: ${{ steps.cache-browser.outputs.cache-hit }}
+        run: |
+          mkdir -p /tmp/buildx-cache/php84 /tmp/buildx-cache/browser /tmp/buildx-cache-new/browser /tmp/oci/php84
+          BASE_CACHE=()
+          if [ -f /tmp/buildx-cache/php84/index.json ]; then
+            BASE_CACHE+=(--cache-from "type=local,src=/tmp/buildx-cache/php84")
+          fi
+          docker buildx build \
+            --file dev/ci/images/php-trixie.Dockerfile \
+            --build-arg "PHP_IMAGE=${PHP_84_IMAGE}" \
+            "${BASE_CACHE[@]}" \
+            --output "type=oci,tar=false,dest=/tmp/oci/php84" \
+            dev/ci/images
+
+          BROWSER_CACHE=()
+          if [ -f /tmp/buildx-cache/browser/index.json ]; then
+            BROWSER_CACHE+=(--cache-from "type=local,src=/tmp/buildx-cache/browser")
+          fi
+          if [ "${CACHE_HIT}" != "true" ]; then
+            BROWSER_CACHE+=(--cache-to "type=local,dest=/tmp/buildx-cache-new/browser,mode=max")
+          fi
+          docker buildx build \
+            --file dev/ci/images/browser-trixie.Dockerfile \
+            --build-context "symantics-php-8.4:trixie=oci-layout:///tmp/oci/php84" \
+            "${BROWSER_CACHE[@]}" \
+            --tag symantics-browser:trixie \
+            --load \
+            dev/ci/images
+          if [ "${CACHE_HIT}" != "true" ]; then
+            rm -rf /tmp/buildx-cache/browser
+            mv /tmp/buildx-cache-new/browser /tmp/buildx-cache/browser
+          fi
+
+      - name: Run browser driver scenarios
+        run: |
+          mkdir -p out/ci-receipts /tmp/composer-cache /tmp/npm-cache /tmp/symantics-baselines
+          docker run --rm \
+            --shm-size=1g \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            -e COMPOSER_CACHE_DIR=/tmp/composer-cache \
+            -e npm_config_cache=/tmp/npm-cache \
+            -e SYMANTICS_DEMO_BASELINE=/tmp/symantics-baselines/symfony-demo-ready \
+            -v "${GITHUB_WORKSPACE}:/workspace" \
+            -v "${GITHUB_WORKSPACE}/out/ci-artifacts:/opt/symantics-artifacts:ro" \
+            -v "${GITHUB_WORKSPACE}/out/ci-receipts:/opt/symantics-receipts" \
+            -v /tmp/composer-cache:/tmp/composer-cache \
+            -v /tmp/npm-cache:/tmp/npm-cache \
+            -v /tmp/symantics-baselines:/tmp/symantics-baselines \
+            symantics-browser:trixie \
+            bash -euo pipefail -c '
+              trap "chown -R \"${HOST_UID}:${HOST_GID}\" /opt/symantics-receipts /tmp/composer-cache /tmp/npm-cache /tmp/symantics-baselines /workspace/tests/vendor /workspace/tests/browser/node_modules 2>/dev/null || true" EXIT
+              git config --global --add safe.directory "*"
+              composer --working-dir=/workspace/tests install --no-interaction --no-progress --prefer-dist
+              npm --prefix /workspace/tests/browser ci --no-audit --no-fund
+              python3 /workspace/tools/symantics-ci.py run-driver \
+                --driver browser \
+                --receipt-dir /opt/symantics-receipts \
+                --artifacts-repo /opt/symantics-artifacts
+            '
+
+      - name: Upload browser receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: receipts-browser
+          path: out/ci-receipts/
+          retention-days: 14
+          if-no-files-found: warn
+
+  search:
+    name: Retrieval benchmark (SYM-15)
+    needs: [inventory-build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download package artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: symantics-artifacts
+          path: out/ci-artifacts
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Cache Debian Trixie PHP 8.5 image layers
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/buildx-cache/php85
+          key: buildx-php85-v1-${{ hashFiles('dev/ci/images/php-trixie.Dockerfile') }}
+
+      - name: Cache Composer downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/composer-cache
+          key: composer-search-php85-v1-${{ hashFiles('tests/composer.lock', 'research/retrieval/composer.lock') }}
+          restore-keys: |
+            composer-search-php85-v1-
+            composer-skel-php85-v1-
+
+      - name: Build Debian Trixie PHP 8.5 image
+        run: |
+          mkdir -p /tmp/buildx-cache/php85
+          CACHE_ARGS=()
+          if [ -f /tmp/buildx-cache/php85/index.json ]; then
+            CACHE_ARGS+=(--cache-from "type=local,src=/tmp/buildx-cache/php85")
+          fi
+          docker buildx build \
+            --file dev/ci/images/php-trixie.Dockerfile \
+            --build-arg "PHP_IMAGE=${PHP_85_IMAGE}" \
+            "${CACHE_ARGS[@]}" \
+            --tag symantics-php-8.5:trixie \
+            --load \
+            dev/ci/images
+
+      - name: Run search retrieval benchmark scenario
+        run: |
+          mkdir -p out/ci-receipts /tmp/composer-cache
+          docker run --rm \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            -e COMPOSER_CACHE_DIR=/tmp/composer-cache \
+            -v "${GITHUB_WORKSPACE}:/workspace" \
+            -v "${GITHUB_WORKSPACE}/out/ci-artifacts:/opt/symantics-artifacts:ro" \
+            -v "${GITHUB_WORKSPACE}/out/ci-receipts:/opt/symantics-receipts" \
+            -v /tmp/composer-cache:/tmp/composer-cache \
+            symantics-php-8.5:trixie \
+            bash -euo pipefail -c '
+              trap "chown -R \"${HOST_UID}:${HOST_GID}\" /opt/symantics-receipts /tmp/composer-cache /workspace/tests/vendor /workspace/research/retrieval/vendor 2>/dev/null || true" EXIT
+              git config --global --add safe.directory "*"
+              composer --working-dir=/workspace/tests install --no-interaction --no-progress --prefer-dist
+              composer --working-dir=/workspace/research/retrieval install --no-interaction --no-progress --prefer-dist
+              python3 /workspace/tools/symantics-ci.py run-driver \
+                --driver search \
+                --receipt-dir /opt/symantics-receipts \
+                --artifacts-repo /opt/symantics-artifacts
+            '
+
+      - name: Upload search receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: receipts-search
+          path: out/ci-receipts/
+          retention-days: 14
+          if-no-files-found: warn
+
+  proof:
+    name: Proof verification (CUE + AnTT, SYM-16)
+    needs: [inventory-build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download package artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: symantics-artifacts
+          path: out/ci-artifacts
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Cache Debian Trixie PHP 8.5 image layers
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/buildx-cache/php85
+          key: buildx-php85-v1-${{ hashFiles('dev/ci/images/php-trixie.Dockerfile') }}
+
+      - name: Cache compiled AnTT + CUE proof toolchain
+        id: cache-proof-tools
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/symantics-proof-toolchain
+          key: proof-toolchain-trixie-v1-${{ env.RATTLE_REV }}-${{ env.ANTT_RUST_TOOLCHAIN }}-${{ env.CUE_VERSION }}-${{ hashFiles('dev/ci/images/proof-trixie.Dockerfile') }}
+
+      - name: Cache Composer downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/composer-cache
+          key: composer-proof-php85-v1-${{ hashFiles('tests/composer.lock') }}
+          restore-keys: |
+            composer-proof-php85-v1-
+            composer-skel-php85-v1-
+
+      - name: Build and extract pinned AnTT + CUE proof toolchain on cache miss
+        if: steps.cache-proof-tools.outputs.cache-hit != 'true'
+        run: |
+          docker buildx build \
+            --file dev/ci/images/proof-trixie.Dockerfile \
+            --build-arg "RATTLE_REV=${RATTLE_REV}" \
+            --build-arg "ANTT_RUST_TOOLCHAIN=${ANTT_RUST_TOOLCHAIN}" \
+            --build-arg "CUE_VERSION=${CUE_VERSION}" \
+            --tag symantics-proof-toolchain:trixie \
+            --load \
+            dev/ci/images
+          rm -rf /tmp/symantics-proof-toolchain
+          mkdir -p /tmp/symantics-proof-toolchain/bin
+          CID="$(docker create symantics-proof-toolchain:trixie)"
+          trap 'docker rm -f "${CID}" >/dev/null 2>&1 || true' EXIT
+          docker cp "${CID}:/usr/local/bin/antt" /tmp/symantics-proof-toolchain/bin/antt
+          docker cp "${CID}:/usr/local/bin/antt-core" /tmp/symantics-proof-toolchain/bin/antt-core
+          docker cp "${CID}:/usr/local/bin/cue" /tmp/symantics-proof-toolchain/bin/cue
+          docker cp "${CID}:/opt/antt-lib" /tmp/symantics-proof-toolchain/lib
+          chmod 0755 /tmp/symantics-proof-toolchain/bin/*
+
+      - name: Build Debian Trixie PHP 8.5 image
+        run: |
+          mkdir -p /tmp/buildx-cache/php85
+          CACHE_ARGS=()
+          if [ -f /tmp/buildx-cache/php85/index.json ]; then
+            CACHE_ARGS+=(--cache-from "type=local,src=/tmp/buildx-cache/php85")
+          fi
+          docker buildx build \
+            --file dev/ci/images/php-trixie.Dockerfile \
+            --build-arg "PHP_IMAGE=${PHP_85_IMAGE}" \
+            "${CACHE_ARGS[@]}" \
+            --tag symantics-php-8.5:trixie \
+            --load \
+            dev/ci/images
+
+      - name: Run CUE + AnTT proof scenario
+        run: |
+          mkdir -p out/ci-receipts /tmp/composer-cache
+          docker run --rm \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            -e COMPOSER_CACHE_DIR=/tmp/composer-cache \
+            -e CUE_BIN=/opt/proof-toolchain/bin/cue \
+            -e ANTT_BIN=/opt/proof-toolchain/bin/antt \
+            -e ANTT_CORE_BIN=/opt/proof-toolchain/bin/antt-core \
+            -e ANTT_STDLIB=/opt/proof-toolchain/lib \
+            -v "${GITHUB_WORKSPACE}:/workspace" \
+            -v "${GITHUB_WORKSPACE}/out/ci-artifacts:/opt/symantics-artifacts:ro" \
+            -v "${GITHUB_WORKSPACE}/out/ci-receipts:/opt/symantics-receipts" \
+            -v /tmp/symantics-proof-toolchain:/opt/proof-toolchain:ro \
+            -v /tmp/composer-cache:/tmp/composer-cache \
+            symantics-php-8.5:trixie \
+            bash -euo pipefail -c '
+              trap "chown -R \"${HOST_UID}:${HOST_GID}\" /opt/symantics-receipts /tmp/composer-cache /workspace/tests/vendor 2>/dev/null || true" EXIT
+              git config --global --add safe.directory "*"
+              composer --working-dir=/workspace/tests install --no-interaction --no-progress --prefer-dist
+              python3 /workspace/tools/symantics-ci.py run-driver \
+                --driver proof \
+                --receipt-dir /opt/symantics-receipts \
+                --artifacts-repo /opt/symantics-artifacts
+            '
+
+      - name: Upload proof receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: receipts-proof
+          path: out/ci-receipts/
+          retention-days: 14
+          if-no-files-found: warn
+
+  audit-and-calibration:
+    name: Audit challenge and fault calibration (SYM-18)
+    needs: [inventory-build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download package artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: symantics-artifacts
+          path: out/ci-artifacts
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Cache Debian Trixie PHP 8.4 image layers
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/buildx-cache/php84
+          key: buildx-php84-v1-${{ hashFiles('dev/ci/images/php-trixie.Dockerfile') }}
+
+      - name: Cache pinned Symfony Demo baseline
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/symantics-baselines/symfony-demo-ready
+          key: symfony-demo-baseline-php84-v1-${{ env.DEMO_COMMIT }}
+
+      - name: Cache Composer and Symfony skeleton baseline
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /tmp/composer-cache
+            /tmp/symantics-skeleton-cache
+          key: composer-audit-php84-v1-${{ hashFiles('tests/composer.lock') }}
+          restore-keys: |
+            composer-audit-php84-v1-
+            composer-skel-php84-v1-
+
+      - name: Build Debian Trixie PHP 8.4 image
+        run: |
+          mkdir -p /tmp/buildx-cache/php84
+          CACHE_ARGS=()
+          if [ -f /tmp/buildx-cache/php84/index.json ]; then
+            CACHE_ARGS+=(--cache-from "type=local,src=/tmp/buildx-cache/php84")
+          fi
+          docker buildx build \
+            --file dev/ci/images/php-trixie.Dockerfile \
+            --build-arg "PHP_IMAGE=${PHP_84_IMAGE}" \
+            "${CACHE_ARGS[@]}" \
+            --tag symantics-php-8.4:trixie \
+            --load \
+            dev/ci/images
+
+      - name: Run SYM-18 audit challenge and controlled fault calibration
+        run: |
+          mkdir -p out/ci-receipts out/ci-faults /tmp/composer-cache /tmp/symantics-skeleton-cache /tmp/symantics-baselines
+          docker run --rm \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            -e COMPOSER_CACHE_DIR=/tmp/composer-cache \
+            -e SYMANTICS_DEMO_BASELINE=/tmp/symantics-baselines/symfony-demo-ready \
+            -v "${GITHUB_WORKSPACE}:/workspace" \
+            -v "${GITHUB_WORKSPACE}/out/ci-artifacts:/opt/symantics-artifacts:ro" \
+            -v "${GITHUB_WORKSPACE}/out/ci-receipts:/opt/symantics-receipts" \
+            -v "${GITHUB_WORKSPACE}/out/ci-faults:/opt/symantics-faults" \
+            -v /tmp/composer-cache:/tmp/composer-cache \
+            -v /tmp/symantics-skeleton-cache:/tmp/symantics-skeleton-cache \
+            -v /tmp/symantics-baselines:/tmp/symantics-baselines \
+            symantics-php-8.4:trixie \
+            bash -euo pipefail -c '
+              trap "chown -R \"${HOST_UID}:${HOST_GID}\" /opt/symantics-receipts /opt/symantics-faults /tmp/composer-cache /tmp/symantics-skeleton-cache /tmp/symantics-baselines /workspace/tests/vendor 2>/dev/null || true" EXIT
+              git config --global --add safe.directory "*"
+              composer --working-dir=/workspace/tests install --no-interaction --no-progress --prefer-dist
+              RC=0
+              python3 /workspace/tools/symantics-ci.py run-driver \
+                --driver audit \
+                --receipt-dir /opt/symantics-receipts \
+                --artifacts-repo /opt/symantics-artifacts || RC=1
+              python3 /workspace/tools/symantics-ci.py calibrate-faults \
+                --out /opt/symantics-faults/fault-report.json || RC=1
+              exit "${RC}"
+            '
+
+      - name: Upload audit receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: receipts-audit
+          path: out/ci-receipts/
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Upload fault calibration report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fault-calibration-report
+          path: out/ci-faults/
+          retention-days: 14
+          if-no-files-found: warn
+
+  verified:
+    name: symantics / verified
+    needs:
+      - inventory-build
+      - fast-checks
+      - install
+      - clients-cli-lsp-mate
+      - clients-serena
+      - framework-runtime-mail
+      - browser
+      - search
+      - proof
+      - audit-and-calibration
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download execution plan and manifest
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: symantics-plan
+          path: out/ci-verify/plan
+
+      - name: Download all raw execution receipts (preserving job isolation)
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: receipts-*
+          path: out/ci-verify/receipts
+          merge-multiple: false
+
+      - name: Download fault calibration report
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: fault-calibration-report
+          path: out/ci-verify/fault
+
+      - name: Reconcile all mandatory jobs, receipts, and fault calibration
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          BUILD_CANDIDATE_SHA: ${{ needs.inventory-build.outputs.candidate_sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          verify_dir = Path("out/ci-verify")
+          plan_path = verify_dir / "plan" / "plan.json"
+          manifest_path = verify_dir / "plan" / "manifest.json"
+          receipts_dir = verify_dir / "receipts"
+          fault_path = verify_dir / "fault" / "fault-report.json"
+          verdict_path = verify_dir / "verdict.json"
+
+          receipts_dir.mkdir(parents=True, exist_ok=True)
+          checkout_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          build_sha = os.environ.get("BUILD_CANDIDATE_SHA", "").strip()
+          candidate_sha = build_sha or checkout_sha
+
+          needs_map = json.loads(os.environ["NEEDS_JSON"])
+          mandatory_jobs = [
+              "inventory-build",
+              "fast-checks",
+              "install",
+              "clients-cli-lsp-mate",
+              "clients-serena",
+              "framework-runtime-mail",
+              "browser",
+              "search",
+              "proof",
+              "audit-and-calibration",
+          ]
+          failed_jobs = [
+              (job, needs_map.get(job, {}).get("result", "missing"))
+              for job in mandatory_jobs
+              if needs_map.get(job, {}).get("result") != "success"
+          ]
+          sha_mismatch = bool(build_sha and build_sha != checkout_sha)
+
+          cmd = [
+              sys.executable,
+              "tests/verifier/reconcile.py",
+              "--plan",
+              str(plan_path),
+              "--receipts-dir",
+              str(receipts_dir),
+              "--candidate-sha",
+              candidate_sha,
+              "--fault-report",
+              str(fault_path),
+              "--out",
+              str(verdict_path),
+          ]
+          proc = subprocess.run(cmd, capture_output=True, text=True)
+          sys.stdout.write(proc.stdout)
+          if proc.stderr:
+              sys.stderr.write(proc.stderr)
+
+          verdict = json.loads(verdict_path.read_text(encoding="utf-8")) if verdict_path.is_file() else {
+              "ok": False,
+              "verdict": "rejected",
+              "planned_count": 0,
+              "executed_count": 0,
+              "passed_count": 0,
+              "fault_count": 0,
+              "faults_verified": 0,
+              "by_driver": {},
+              "violations": [{"code": "missing_verdict", "execution_id": "reconciler", "message": "No verdict produced"}],
+              "offending_ids": ["reconciler"],
+          }
+
+          manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
+          fault_data = json.loads(fault_path.read_text(encoding="utf-8")) if fault_path.is_file() else {}
+
+          overall_ok = (
+              len(failed_jobs) == 0
+              and not sha_mismatch
+              and proc.returncode == 0
+              and verdict.get("ok") is True
+          )
+
+          lines = [
+              "## Symantics Verification Summary",
+              "",
+              f"- **Verdict**: `{'VERIFIED' if overall_ok else 'REJECTED'}`",
+              f"- **Tested revision (`candidate_sha`)**: `{candidate_sha}`",
+          ]
+          pr_head = os.environ.get("PR_HEAD_SHA", "").strip()
+          if pr_head and pr_head != candidate_sha:
+              lines.append(f"- **PR head SHA**: `{pr_head}`")
+          lines.append(
+              f"- **Run key**: `{os.environ.get('EVENT_NAME')}` · run `{os.environ.get('RUN_ID')}` · attempt `{os.environ.get('RUN_ATTEMPT')}`"
+          )
+          lines.append(
+              f"- **Executions**: `{verdict.get('passed_count', 0)} / {verdict.get('planned_count', 0)}` passed "
+              f"(`{verdict.get('executed_count', 0)}` executed)"
+          )
+          lines.append(
+              f"- **Controlled fault calibration**: `{verdict.get('faults_verified', 0)} / {verdict.get('fault_count', 0)}` verified"
+          )
+
+          if manifest.get("packages"):
+              lines.extend(["", "### Built Package Artifacts", "", "| Package | Version | SHA-256 |", "|---|---|---|"])
+              for pkg_name, pkg_meta in sorted(manifest["packages"].items()):
+                  lines.append(
+                      f"| `{pkg_name}` | `{pkg_meta.get('version')}` | `{str(pkg_meta.get('sha256', ''))[:16]}...` |"
+                  )
+
+          lines.extend(["", "### Mandatory Jobs", "", "| Job | Result |", "|---|---|"])
+          for job in mandatory_jobs:
+              res = needs_map.get(job, {}).get("result", "missing")
+              lines.append(f"| `{job}` | `{res}` |")
+
+          by_driver = verdict.get("by_driver", {})
+          if by_driver:
+              lines.extend(["", "### Coverage by Driver", "", "| Driver | Planned | Executed | Passed |", "|---|---:|---:|---:|"])
+              for drv, counts in sorted(by_driver.items()):
+                  lines.append(
+                      f"| `{drv}` | {counts.get('planned', 0)} | {counts.get('executed', 0)} | {counts.get('passed', 0)} |"
+                  )
+
+          faults = fault_data.get("faults", []) if isinstance(fault_data, dict) else []
+          if faults:
+              lines.extend(["", "### Controlled Fault Calibration", "", "| Fault | Target Execution | Designated Assertion | Observed Assertion | Status |", "|---|---|---|---|---|"])
+              for f in faults:
+                  f_ok = (
+                      f.get("fault_loaded") is True
+                      and f.get("clean_passed") is True
+                      and f.get("faulty_failed") is True
+                      and f.get("controls_passed") is True
+                      and f.get("restored") is True
+                      and f.get("observed_assertion") == f.get("designated_assertion")
+                  )
+                  lines.append(
+                      f"| `{f.get('fault_id')}` | `{f.get('execution_id')}` | `{f.get('designated_assertion')}` | `{f.get('observed_assertion')}` | `{'verified' if f_ok else 'failed'}` |"
+                  )
+
+          if sha_mismatch:
+              lines.extend(["", f"- **Revision mismatch**: checkout `{checkout_sha}` != build `{build_sha}`"])
+
+          violations = verdict.get("violations", [])
+          if violations:
+              lines.extend(["", "### Violations", "", "| Code | Offending ID | Message |", "|---|---|---|"])
+              for v in violations:
+                  lines.append(f"| `{v.get('code')}` | `{v.get('execution_id')}` | {v.get('message')} |")
+
+          lines.extend([
+              "",
+              "### Local Replay",
+              "",
+              "```bash",
+              "python3 tools/symantics-ci.py run-scenario --scenario SYM-07 --driver cli",
+              "python3 tools/symantics-ci.py run-scenario --scenario SYM-12 --driver mail",
+              "python3 tools/symantics-ci.py calibrate-faults --out /tmp/fault-report.json",
+              "```",
+              "",
+          ])
+
+          summary_file = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_file:
+              Path(summary_file).write_text("\n".join(lines), encoding="utf-8")
+
+          if not overall_ok:
+              sys.stderr.write(
+                  f"symantics / verified REJECTED: failed_jobs={failed_jobs}, sha_mismatch={sha_mismatch}, "
+                  f"reconciler_rc={proc.returncode}, offending_ids={verdict.get('offending_ids')}\n"
+              )
+              raise SystemExit(1)
+          PY
+
+      - name: Upload reconciliation verdict
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: symantics-verdict
+          path: out/ci-verify/verdict.json
+          retention-days: 30
+          if-no-files-found: warn

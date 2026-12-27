@@ -1,0 +1,16 @@
+<div {{ attributes }}>
+    <input type="search"
+           autocomplete="off"
+           data-model="term"
+    >
+
+    {% for item in this.items %}
+        <article class="catalog-item">
+            <h2>{{ item.title }}</h2>
+        </article>
+    {% else %}
+        {% if term is not empty %}
+            <p>No items found</p>
+        {% endif %}
+    {% endfor %}
+</div>

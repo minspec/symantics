@@ -1,0 +1,20 @@
+{
+    "name": "fixture/sym10-root-a",
+    "description": "Workspace A fixture with identical relative paths to Workspace B.",
+    "type": "project",
+    "license": "MIT",
+    "minimum-stability": "stable",
+    "prefer-stable": true,
+    "require": {
+        "php": ">=8.4",
+        "minspec/symantics-attributes": "^0.1"
+    },
+    "require-dev": {
+        "minspec/symantics-analysis": "^0.1"
+    },
+    "autoload": {
+        "psr-4": {
+            "WorkspaceA\\": "src/"
+        }
+    }
+}

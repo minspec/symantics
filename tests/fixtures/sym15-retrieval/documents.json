@@ -1,0 +1,324 @@
+{
+    "version": "sym15-corpus-v1",
+    "revision": "symfony/demo@2057831",
+    "documents": [
+        {
+            "id": "demo_blog_comment_new",
+            "site_id": "symfony-demo:src/Controller/BlogController.php:106-138",
+            "domain": "symfony.event",
+            "language": "php",
+            "path": "src/Controller/BlogController.php",
+            "revision": "symfony/demo@2057831",
+            "relation_kind": "event_dispatch",
+            "text": "App\\Controller\\BlogController::commentNew — #[Route('/comment/{postSlug}/new', name: 'comment_new', requirements: ['postSlug' => Requirement::ASCII_SLUG], methods: ['POST'])]. Persists a submitted Comment on the Post via $entityManager->persist($comment); $entityManager->flush(); then dispatches $eventDispatcher->dispatch(new CommentCreatedEvent($comment)); and redirects with $this->redirectToRoute('blog_post', ['slug' => $post->getSlug()], Response::HTTP_SEE_OTHER)."
+        },
+        {
+            "id": "demo_blog_post_route",
+            "site_id": "symfony-demo:src/Controller/BlogController.php:78-98",
+            "domain": "symfony.route",
+            "language": "php",
+            "path": "src/Controller/BlogController.php",
+            "revision": "symfony/demo@2057831",
+            "relation_kind": "route_definition",
+            "text": "App\\Controller\\BlogController::postShow — #[Route('/posts/{slug:post}', name: 'blog_post', requirements: ['slug' => Requirement::ASCII_SLUG], methods: ['GET'])]. Renders blog/post_show.html.twig for a single Post entity resolved by slug."
+        },
+        {
+            "id": "demo_comment_notification_subscriber",
+            "site_id": "symfony-demo:src/EventSubscriber/CommentNotificationSubscriber.php:41-84",
+            "domain": "symfony.event",
+            "language": "php",
+            "path": "src/EventSubscriber/CommentNotificationSubscriber.php",
+            "revision": "symfony/demo@2057831",
+            "relation_kind": "event_subscriber",
+            "text": "App\\EventSubscriber\\CommentNotificationSubscriber implements EventSubscriberInterface. getSubscribedEvents() maps CommentCreatedEvent::class => 'onCommentCreated'. In onCommentCreated(CommentCreatedEvent $event), looks up the post author's email address, builds the email jump URL via $linkToPost = $this->urlGenerator->generate('blog_post', ['slug' => $post->getSlug(), '_fragment' => 'comment_'.$comment->getId()], UrlGeneratorInterface::ABSOLUTE_URL), translates subject 'notification.comment_created' and HTML body 'notification.comment_created.description' with ['title' => $post->getTitle(), 'link' => $linkToPost], and sends the notification Email through $this->mailer->send($email)."
+        },
+        {
+            "id": "demo_comment_notification_xliff",
+            "site_id": "symfony-demo:translations/messages+intl-icu.en.xlf:359-366",
+            "domain": "symfony.translation",
+            "language": "xliff",
+            "path": "translations/messages+intl-icu.en.xlf",
+            "revision": "symfony/demo@2057831",
+            "relation_kind": "translation_unit",
+            "text": "XLIFF translation units in translations/messages+intl-icu.en.xlf: trans-unit id=\"notification.comment_created\" target=\"Your post received a comment!\" and trans-unit id=\"notification.comment_created.description\" target=\"Your post \\\"{title}\\\" has received a new comment. You can read the comment by following <a href=\\\"{link}\\\">this link</a>\"."
+        },
+        {
+            "id": "demo_post_show_comment_anchor",
+            "site_id": "symfony-demo:templates/blog/post_show.html.twig:45-61",
+            "domain": "twig.fragment",
+            "language": "twig",
+            "path": "templates/blog/post_show.html.twig",
+            "revision": "symfony/demo@2057831",
+            "relation_kind": "html_anchor",
+            "text": "Twig template templates/blog/post_show.html.twig iterates {% for comment in post.comments %} and renders <div class=\"row post-comment\"><a name=\"comment_{{ comment.id }}\"></a> followed by the comment author fullName, timestamp, and sanitized markdown content. The HTML named anchor comment_{{ comment.id }} is the in-page jump destination targeted by the email fragment #comment_<id>."
+        },
+        {
+            "id": "demo_blog_search_twig",
+            "site_id": "symfony-demo:templates/components/BlogSearch.html.twig:1-24",
+            "domain": "symfony.live_component",
+            "language": "twig",
+            "path": "templates/components/BlogSearch.html.twig",
+            "revision": "symfony/demo@2057831",
+            "relation_kind": "live_model_binding",
+            "text": "Twig live component template templates/components/BlogSearch.html.twig renders <input type=\"search\" class=\"form-control search-field\" data-model=\"query\" autofocus> bound to the writable LiveProp query, then loops {% for post in this.posts %} to render matching posts or post.search_no_results when query is not empty."
+        },
+        {
+            "id": "demo_blog_search_component",
+            "site_id": "symfony-demo:src/Twig/Components/BlogSearch.php:27-55",
+            "domain": "symfony.live_component",
+            "language": "php",
+            "path": "src/Twig/Components/BlogSearch.php",
+            "revision": "symfony/demo@2057831",
+            "relation_kind": "live_component_prop",
+            "text": "App\\Twig\\Components\\BlogSearch marked with #[AsLiveComponent] and DefaultActionTrait. Declares #[LiveProp(writable: true)] public string $query = ''; and exposes public function getPosts(): array { return $this->postRepository->findBySearchQuery($this->query); }."
+        },
+        {
+            "id": "demo_post_repository_search_filter",
+            "site_id": "symfony-demo:src/Repository/PostRepository.php:82-121",
+            "domain": "doctrine.repository",
+            "language": "php",
+            "path": "src/Repository/PostRepository.php",
+            "revision": "symfony/demo@2057831",
+            "relation_kind": "search_term_filter",
+            "text": "App\\Repository\\PostRepository::findBySearchQuery(string $query, int $limit = self::PAGE_SIZE) calls $this->extractSearchTerms($query) and returns [] immediately if 0 === count($searchTerms). Private extractSearchTerms(string $searchQuery) splits normalized whitespace and filters out short tokens: // ignore the search terms that are too short; return array_filter($terms, static fn ($term) => 2 <= $term->length()); enforcing a minimum length of 2 characters per search term."
+        },
+        {
+            "id": "vocab_as_panel_attr",
+            "site_id": "sym03-vocab:vendor/fixture/demo-vocab/src/AsPanel.php:10-18",
+            "domain": "demo.panel",
+            "language": "php",
+            "path": "vendor/fixture/demo-vocab/src/AsPanel.php",
+            "revision": "symfony/demo@2057831",
+            "relation_kind": "vocabulary_defines",
+            "text": "Fixture\\Vocab\\AsPanel attribute class: #[Attribute(Attribute::TARGET_CLASS)] final class AsPanel with constructor parameter #[Defines('demo.panel')] public readonly string $name. Marks a PHP class as defining a symbol in the demo.panel domain."
+        },
+        {
+            "id": "vocab_as_icon_attr",
+            "site_id": "sym03-vocab:vendor/fixture/demo-vocab/src/AsIcon.php:10-18",
+            "domain": "demo.icon",
+            "language": "php",
+            "path": "vendor/fixture/demo-vocab/src/AsIcon.php",
+            "revision": "symfony/demo@2057831",
+            "relation_kind": "vocabulary_defines",
+            "text": "Fixture\\Vocab\\AsIcon attribute class: #[Attribute(Attribute::TARGET_CLASS)] final class AsIcon with constructor parameter #[Defines('demo.icon')] public readonly string $name. Marks a PHP class as defining a symbol in the demo.icon domain."
+        },
+        {
+            "id": "vocab_opens_attr",
+            "site_id": "sym03-vocab:vendor/fixture/demo-vocab/src/Opens.php:10-20",
+            "domain": "demo.panel",
+            "language": "php",
+            "path": "vendor/fixture/demo-vocab/src/Opens.php",
+            "revision": "symfony/demo@2057831",
+            "relation_kind": "vocabulary_references",
+            "text": "Fixture\\Vocab\\Opens attribute class: #[Attribute(Attribute::TARGET_METHOD | Attribute::IS_REPEATABLE)] final class Opens with #[References('demo.panel')] public readonly string $panel and #[References('symfony.route')] public readonly string $route. Changing Opens::$panel from #[References('demo.panel')] to #[References('demo.icon')] remaps every Opens::$panel reference site from demo.panel targets (AsPanel) to demo.icon targets (AsIcon)."
+        },
+        {
+            "id": "vocab_checkout_panel",
+            "site_id": "sym03-vocab:src/Panel/CheckoutPanel.php:9-12",
+            "domain": "demo.panel",
+            "language": "php",
+            "path": "src/Panel/CheckoutPanel.php",
+            "revision": "symfony/demo@2057831",
+            "relation_kind": "symbol_definition",
+            "text": "Fixture\\App\\Panel\\CheckoutPanel annotated with #[AsPanel('checkout')]. Defines the 'checkout' symbol in the demo.panel domain."
+        },
+        {
+            "id": "vocab_checkout_icon",
+            "site_id": "sym03-vocab:src/Icon/CheckoutIcon.php:9-12",
+            "domain": "demo.icon",
+            "language": "php",
+            "path": "src/Icon/CheckoutIcon.php",
+            "revision": "symfony/demo@2057831",
+            "relation_kind": "symbol_definition",
+            "text": "Fixture\\App\\Icon\\CheckoutIcon annotated with #[AsIcon('checkout')]. Defines the 'checkout' symbol in the demo.icon domain, sharing the literal value 'checkout' in an unrelated domain."
+        },
+        {
+            "id": "vocab_shop_controller_opens",
+            "site_id": "sym03-vocab:src/Controller/ShopController.php:11-14",
+            "domain": "demo.panel",
+            "language": "php",
+            "path": "src/Controller/ShopController.php",
+            "revision": "symfony/demo@2057831",
+            "relation_kind": "symbol_reference",
+            "text": "Fixture\\App\\Controller\\ShopController::show imports Fixture\\Vocab\\Opens as Screen and annotates #[Screen(route: 'web_shop_show', panel: 'checkout')]. The named argument panel: 'checkout' binds through Opens::$panel."
+        },
+        {
+            "id": "audit_comment_subscriber",
+            "site_id": "demo-ext:src/EventSubscriber/AuditCommentActivitySubscriber.php:18-48",
+            "domain": "audit.log",
+            "language": "php",
+            "path": "src/EventSubscriber/AuditCommentActivitySubscriber.php",
+            "revision": "symfony/demo@2057831",
+            "relation_kind": "event_subscriber",
+            "text": "App\\EventSubscriber\\AuditCommentActivitySubscriber implements EventSubscriberInterface. getSubscribedEvents() listens ONLY to UserAuditEvent::class => 'onUserAudit'. Writes structured audit log prose when an administrator inspects user activity: 'Recorded comment notification email link anchor fragment audit trail for moderation review'. Does not subscribe to CommentCreatedEvent, does not generate blog_post URLs, and does not send author notification emails."
+        },
+        {
+            "id": "tag_search_helper",
+            "site_id": "demo-ext:src/Search/TagSearchHelper.php:12-34",
+            "domain": "blog.tag_helper",
+            "language": "php",
+            "path": "src/Search/TagSearchHelper.php",
+            "revision": "symfony/demo@2057831",
+            "relation_kind": "helper_function",
+            "text": "App\\Search\\TagSearchHelper::normalizeTagQuery(string $query): array normalizes comma-separated tag filter query strings for sidebar tag badges by trimming spaces and lowercasing labels. Used only by CLI tag reporting utilities, not by the BlogSearch LiveComponent or PostRepository::extractSearchTerms."
+        }
+    ],
+    "supported_edges": [
+        {
+            "from_id": "demo_blog_comment_new",
+            "to_id": "demo_comment_notification_subscriber",
+            "relation_kind": "event_dispatches",
+            "origin": "static_source",
+            "direction": "outgoing",
+            "domain": "symfony.event",
+            "rule": "symfony:event_dispatch",
+            "application": "symfony-demo",
+            "environment": "dev",
+            "snapshot": "symfony/demo@2057831"
+        },
+        {
+            "from_id": "demo_blog_comment_new",
+            "to_id": "demo_blog_post_route",
+            "relation_kind": "route_redirects",
+            "origin": "static_source",
+            "direction": "outgoing",
+            "domain": "symfony.route",
+            "rule": "symfony:redirect_to_route",
+            "application": "symfony-demo",
+            "environment": "dev",
+            "snapshot": "symfony/demo@2057831"
+        },
+        {
+            "from_id": "demo_comment_notification_subscriber",
+            "to_id": "demo_blog_post_route",
+            "relation_kind": "url_generates",
+            "origin": "static_source",
+            "direction": "outgoing",
+            "domain": "symfony.route",
+            "rule": "symfony:url_generator",
+            "application": "symfony-demo",
+            "environment": "dev",
+            "snapshot": "symfony/demo@2057831"
+        },
+        {
+            "from_id": "demo_comment_notification_subscriber",
+            "to_id": "demo_post_show_comment_anchor",
+            "relation_kind": "fragment_targets",
+            "origin": "static_source",
+            "direction": "outgoing",
+            "domain": "twig.fragment",
+            "rule": "twig:named_anchor",
+            "application": "symfony-demo",
+            "environment": "dev",
+            "snapshot": "symfony/demo@2057831"
+        },
+        {
+            "from_id": "demo_comment_notification_subscriber",
+            "to_id": "demo_comment_notification_xliff",
+            "relation_kind": "translation_uses",
+            "origin": "static_source",
+            "direction": "outgoing",
+            "domain": "symfony.translation",
+            "rule": "xliff:trans_unit",
+            "application": "symfony-demo",
+            "environment": "dev",
+            "snapshot": "symfony/demo@2057831"
+        },
+        {
+            "from_id": "demo_blog_post_route",
+            "to_id": "demo_post_show_comment_anchor",
+            "relation_kind": "renders_template",
+            "origin": "static_source",
+            "direction": "outgoing",
+            "domain": "twig.template",
+            "rule": "symfony:controller_render",
+            "application": "symfony-demo",
+            "environment": "dev",
+            "snapshot": "symfony/demo@2057831"
+        },
+        {
+            "from_id": "demo_blog_search_twig",
+            "to_id": "demo_blog_search_component",
+            "relation_kind": "live_prop_binds",
+            "origin": "static_source",
+            "direction": "outgoing",
+            "domain": "symfony.live_component",
+            "rule": "twig:data_model",
+            "application": "symfony-demo",
+            "environment": "dev",
+            "snapshot": "symfony/demo@2057831"
+        },
+        {
+            "from_id": "demo_blog_search_component",
+            "to_id": "demo_post_repository_search_filter",
+            "relation_kind": "calls_repository",
+            "origin": "static_source",
+            "direction": "outgoing",
+            "domain": "doctrine.repository",
+            "rule": "php:method_call",
+            "application": "symfony-demo",
+            "environment": "dev",
+            "snapshot": "symfony/demo@2057831"
+        },
+        {
+            "from_id": "vocab_shop_controller_opens",
+            "to_id": "vocab_opens_attr",
+            "relation_kind": "uses_attribute",
+            "origin": "static_source",
+            "direction": "outgoing",
+            "domain": "demo.panel",
+            "rule": "php:attribute_carrier",
+            "application": "sym03-vocab",
+            "environment": "dev",
+            "snapshot": "symfony/demo@2057831"
+        },
+        {
+            "from_id": "vocab_opens_attr",
+            "to_id": "vocab_as_panel_attr",
+            "relation_kind": "references_domain",
+            "origin": "static_source",
+            "direction": "outgoing",
+            "domain": "demo.panel",
+            "rule": "symantics:references_defines",
+            "application": "sym03-vocab",
+            "environment": "dev",
+            "snapshot": "symfony/demo@2057831"
+        },
+        {
+            "from_id": "vocab_as_panel_attr",
+            "to_id": "vocab_checkout_panel",
+            "relation_kind": "defines_symbol",
+            "origin": "static_source",
+            "direction": "outgoing",
+            "domain": "demo.panel",
+            "rule": "symantics:defines",
+            "application": "sym03-vocab",
+            "environment": "dev",
+            "snapshot": "symfony/demo@2057831"
+        },
+        {
+            "from_id": "vocab_as_icon_attr",
+            "to_id": "vocab_checkout_icon",
+            "relation_kind": "defines_symbol",
+            "origin": "static_source",
+            "direction": "outgoing",
+            "domain": "demo.icon",
+            "rule": "symantics:defines",
+            "application": "sym03-vocab",
+            "environment": "dev",
+            "snapshot": "symfony/demo@2057831"
+        },
+        {
+            "from_id": "vocab_shop_controller_opens",
+            "to_id": "vocab_checkout_panel",
+            "relation_kind": "resolves_symbol",
+            "origin": "static_source",
+            "direction": "outgoing",
+            "domain": "demo.panel",
+            "rule": "symantics:resolve",
+            "application": "sym03-vocab",
+            "environment": "dev",
+            "snapshot": "symfony/demo@2057831"
+        }
+    ]
+}

@@ -1,0 +1,164 @@
+{
+    "version": 1,
+    "inventory_id": "sym16-bounded-uniqueness-v1",
+    "claim": {
+        "name": "BoundedResolvedUniqueness",
+        "scope_kind": "finite_reviewed_scope",
+        "statement": "For every lookup record in the finite scope, state == resolved implies distinct_original_definitions == 1 and definition_gaps == 0, preserving declaration multiplicity per site rather than collapsing by owner.",
+        "counterexample_target_case": "duplicate_same_owner_route"
+    },
+    "cases": [
+        {
+            "id": "complete_unique_panel",
+            "workspace_subpath": ".",
+            "scope": {
+                "application": "sym16-proof",
+                "environment": "dev",
+                "view": "source"
+            },
+            "key": {
+                "domain": "demo.panel",
+                "value": "checkout"
+            },
+            "expected_state": "resolved",
+            "expected_definitions": [
+                {
+                    "occurrence_id": "occ_complete_unique_panel_0",
+                    "owner": "Fixture\\Proof\\Panel\\CheckoutPanel",
+                    "file": "src/Panel/CheckoutPanel.php",
+                    "line": 9,
+                    "ordinal": 0
+                }
+            ],
+            "expected_definition_gaps": [],
+            "expected_reference_gaps": [],
+            "distinct_original_definition_count": 1,
+            "distinct_owner_count": 1,
+            "same_owner_multiplicity": false,
+            "expected_uniqueness_holds": true
+        },
+        {
+            "id": "duplicate_same_owner_route",
+            "workspace_subpath": ".",
+            "scope": {
+                "application": "sym16-proof",
+                "environment": "dev",
+                "view": "source"
+            },
+            "key": {
+                "domain": "symfony.route",
+                "value": "shared_route"
+            },
+            "expected_state": "ambiguous",
+            "expected_definitions": [
+                {
+                    "occurrence_id": "occ_dup_same_owner_route_0",
+                    "owner": "Fixture\\Proof\\Controller\\CollisionController::index",
+                    "file": "src/Controller/CollisionController.php",
+                    "line": 14,
+                    "ordinal": 0
+                },
+                {
+                    "occurrence_id": "occ_dup_same_owner_route_1",
+                    "owner": "Fixture\\Proof\\Controller\\CollisionController::index",
+                    "file": "src/Controller/CollisionController.php",
+                    "line": 15,
+                    "ordinal": 1
+                }
+            ],
+            "expected_definition_gaps": [],
+            "expected_reference_gaps": [
+                "twig.dynamic"
+            ],
+            "distinct_original_definition_count": 2,
+            "distinct_owner_count": 1,
+            "same_owner_multiplicity": true,
+            "expected_uniqueness_holds": false
+        },
+        {
+            "id": "incomplete_domain_gap",
+            "workspace_subpath": "incomplete-scope",
+            "scope": {
+                "application": "sym16-proof-incomplete",
+                "environment": "dev",
+                "view": "source"
+            },
+            "key": {
+                "domain": "demo.panel",
+                "value": "checkout"
+            },
+            "expected_state": "unknown",
+            "expected_definitions": [
+                {
+                    "occurrence_id": "occ_incomplete_panel_checkout_0",
+                    "owner": "Fixture\\Proof\\Panel\\CheckoutPanel",
+                    "file": "src/Panel/CheckoutPanel.php",
+                    "line": 9,
+                    "ordinal": 0
+                }
+            ],
+            "expected_definition_gaps": [
+                "source.missing"
+            ],
+            "expected_reference_gaps": [
+                "source.missing"
+            ],
+            "distinct_original_definition_count": 1,
+            "distinct_owner_count": 1,
+            "same_owner_multiplicity": false,
+            "expected_uniqueness_holds": false
+        },
+        {
+            "id": "unique_def_with_incomplete_refs",
+            "workspace_subpath": ".",
+            "scope": {
+                "application": "sym16-proof",
+                "environment": "dev",
+                "view": "source"
+            },
+            "key": {
+                "domain": "symfony.route",
+                "value": "web_shop_show"
+            },
+            "expected_state": "resolved",
+            "expected_definitions": [
+                {
+                    "occurrence_id": "occ_unique_route_show_0",
+                    "owner": "Fixture\\Proof\\Shop\\ShopController::show",
+                    "file": "src/Shop/ShopController.php",
+                    "line": 15,
+                    "ordinal": 0
+                }
+            ],
+            "expected_definition_gaps": [],
+            "expected_reference_gaps": [
+                "twig.dynamic"
+            ],
+            "distinct_original_definition_count": 1,
+            "distinct_owner_count": 1,
+            "same_owner_multiplicity": false,
+            "expected_uniqueness_holds": true
+        },
+        {
+            "id": "missing_no_gaps",
+            "workspace_subpath": ".",
+            "scope": {
+                "application": "sym16-proof",
+                "environment": "dev",
+                "view": "source"
+            },
+            "key": {
+                "domain": "ui.component",
+                "value": "Accordion:Item"
+            },
+            "expected_state": "missing",
+            "expected_definitions": [],
+            "expected_definition_gaps": [],
+            "expected_reference_gaps": [],
+            "distinct_original_definition_count": 0,
+            "distinct_owner_count": 0,
+            "same_owner_multiplicity": false,
+            "expected_uniqueness_holds": false
+        }
+    ]
+}

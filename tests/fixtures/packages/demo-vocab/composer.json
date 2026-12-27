@@ -1,0 +1,22 @@
+{
+    "name": "fixture/demo-vocab",
+    "description": "Independent fixture vocabulary declaring demo.panel, demo.icon, and Opens.",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": ">=8.4",
+        "minspec/symantics-attributes": "^0.1"
+    },
+    "autoload": {
+        "psr-4": {
+            "Fixture\\Vocab\\": "src/"
+        }
+    },
+    "extra": {
+        "symantics": {
+            "sources": [
+                "src"
+            ]
+        }
+    }
+}

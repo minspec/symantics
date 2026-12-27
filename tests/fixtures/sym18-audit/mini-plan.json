@@ -1,0 +1,87 @@
+{
+  "schema_version": 1,
+  "scenario_count": 3,
+  "execution_count": 4,
+  "scenarios": [
+    {
+      "scenario_id": "SYM-03",
+      "title": "A new vocabulary binds a named argument in a previously unknown domain",
+      "feature": "Derive meaning from package-authored PHP attributes",
+      "file": "features/02-resolution.feature",
+      "file_sha256": "0c3fcdfff059b43e3427c24039cc3c568d9405caa4834049ff0813349c8b7e77",
+      "line": 5,
+      "drivers": [
+        "cli",
+        "lsp"
+      ]
+    },
+    {
+      "scenario_id": "SYM-07",
+      "title": "A grammar edit moves a reference while the call site is untouched",
+      "feature": "Query a changing workspace through real tools",
+      "file": "features/03-agents.feature",
+      "file_sha256": "2b75a74e21c48d052bdd6657594b2bd6219a827fd655a3a659433a77fdcc2838",
+      "line": 5,
+      "drivers": [
+        "cli"
+      ]
+    },
+    {
+      "scenario_id": "SYM-12",
+      "title": "Changing only the anchor breaks the email destination",
+      "feature": "Explain a working Symfony application across languages",
+      "file": "features/04-symfony-demo.feature",
+      "file_sha256": "d44cfdda21d32534dac48874cf13fe2cb6aec4b3c799d7e682cadec475311346",
+      "line": 13,
+      "drivers": [
+        "mail"
+      ]
+    }
+  ],
+  "executions": [
+    {
+      "execution_id": "SYM-03::cli",
+      "scenario_id": "SYM-03",
+      "driver": "cli",
+      "title": "A new vocabulary binds a named argument in a previously unknown domain",
+      "file": "features/02-resolution.feature",
+      "line": 5
+    },
+    {
+      "execution_id": "SYM-03::lsp",
+      "scenario_id": "SYM-03",
+      "driver": "lsp",
+      "title": "A new vocabulary binds a named argument in a previously unknown domain",
+      "file": "features/02-resolution.feature",
+      "line": 5
+    },
+    {
+      "execution_id": "SYM-07::cli",
+      "scenario_id": "SYM-07",
+      "driver": "cli",
+      "title": "A grammar edit moves a reference while the call site is untouched",
+      "file": "features/03-agents.feature",
+      "line": 5
+    },
+    {
+      "execution_id": "SYM-12::mail",
+      "scenario_id": "SYM-12",
+      "driver": "mail",
+      "title": "Changing only the anchor breaks the email destination",
+      "file": "features/04-symfony-demo.feature",
+      "line": 13
+    }
+  ],
+  "by_driver": {
+    "cli": [
+      "SYM-03::cli",
+      "SYM-07::cli"
+    ],
+    "lsp": [
+      "SYM-03::lsp"
+    ],
+    "mail": [
+      "SYM-12::mail"
+    ]
+  }
+}

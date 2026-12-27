@@ -1,0 +1,23 @@
+{
+    "name": "minspec/symantics-research-retrieval",
+    "description": "Isolated retrieval benchmark harness (FTS5, vector, hybrid, hybrid+graph) using Symfony AI Store.",
+    "type": "project",
+    "license": "MIT",
+    "private": true,
+    "minimum-stability": "beta",
+    "prefer-stable": true,
+    "require": {
+        "php": ">=8.4",
+        "symfony/ai-platform": "^1.0@beta",
+        "symfony/ai-sqlite-store": "^1.0@beta",
+        "symfony/ai-store": "^1.0@beta"
+    },
+    "autoload": {
+        "psr-4": {
+            "Minspec\\Symantics\\Research\\Retrieval\\": "src/"
+        }
+    },
+    "config": {
+        "sort-packages": true
+    }
+}

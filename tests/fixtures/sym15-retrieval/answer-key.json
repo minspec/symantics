@@ -1,0 +1,67 @@
+{
+    "version": "sym15-answer-key-v1",
+    "corpus_version": "sym15-corpus-v1",
+    "queries_version": "sym15-queries-v1",
+    "top_k": 5,
+    "tie_breaker": "doc_id ASC",
+    "all_distractor_ids": [
+        "audit_comment_subscriber",
+        "tag_search_helper"
+    ],
+    "queries": {
+        "q1_comment_anchor_break": {
+            "answerable": true,
+            "required_ids": [
+                "demo_comment_notification_subscriber",
+                "demo_post_show_comment_anchor",
+                "demo_comment_notification_xliff",
+                "demo_blog_comment_new"
+            ],
+            "distractor_ids": [
+                "audit_comment_subscriber"
+            ]
+        },
+        "q2_live_search_min_chars": {
+            "answerable": true,
+            "required_ids": [
+                "demo_post_repository_search_filter",
+                "demo_blog_search_component",
+                "demo_blog_search_twig"
+            ],
+            "distractor_ids": [
+                "tag_search_helper"
+            ]
+        },
+        "q3_vocab_remap_panel_to_icon": {
+            "answerable": true,
+            "required_ids": [
+                "vocab_opens_attr",
+                "vocab_as_panel_attr",
+                "vocab_as_icon_attr",
+                "vocab_checkout_panel",
+                "vocab_checkout_icon"
+            ],
+            "distractor_ids": []
+        },
+        "q4_paraphrase_no_identifiers": {
+            "answerable": true,
+            "required_ids": [
+                "demo_comment_notification_subscriber",
+                "demo_post_show_comment_anchor",
+                "demo_comment_notification_xliff"
+            ],
+            "distractor_ids": [
+                "audit_comment_subscriber"
+            ]
+        },
+        "q5_unanswerable_stripe_webhook": {
+            "answerable": false,
+            "required_ids": [],
+            "expected_ids": [],
+            "distractor_ids": [
+                "audit_comment_subscriber",
+                "tag_search_helper"
+            ]
+        }
+    }
+}

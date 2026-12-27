@@ -1,0 +1,21 @@
+{
+    "name": "fixture/sym08-lsp-crlf",
+    "description": "Independent CRLF + non-BMP UTF-16 fixture for SYM-08 LSP recovery.",
+    "type": "project",
+    "license": "MIT",
+    "minimum-stability": "stable",
+    "prefer-stable": true,
+    "require": {
+        "php": ">=8.4",
+        "fixture/demo-vocab": "^0.1",
+        "minspec/symantics-attributes": "^0.1"
+    },
+    "require-dev": {
+        "minspec/symantics-analysis": "^0.1"
+    },
+    "autoload": {
+        "psr-4": {
+            "Fixture\\Lsp\\": "src/"
+        }
+    }
+}

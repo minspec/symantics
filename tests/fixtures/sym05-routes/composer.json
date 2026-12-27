@@ -1,0 +1,23 @@
+{
+    "name": "fixture/sym05-routes",
+    "description": "Independent consumer fixture for SYM-05 named routes and dynamic Twig coverage.",
+    "type": "project",
+    "license": "MIT",
+    "minimum-stability": "stable",
+    "prefer-stable": true,
+    "require": {
+        "php": ">=8.4",
+        "minspec/symantics-attributes": "^0.1",
+        "symfony/framework-bundle": "^8.2",
+        "symfony/routing": "^8.2",
+        "twig/twig": "^3.21"
+    },
+    "require-dev": {
+        "minspec/symantics-analysis": "^0.1"
+    },
+    "autoload": {
+        "psr-4": {
+            "Fixture\\Routes\\": "src/"
+        }
+    }
+}

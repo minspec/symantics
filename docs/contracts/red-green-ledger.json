@@ -1,0 +1,291 @@
+{
+  "schema_version": 1,
+  "entries": [
+    {
+      "join": "join-1",
+      "guarantee": "SYM-01::install - Flex dev/test bundle lifecycle, no-Twig PHP discovery, clean removal",
+      "scenario_id": "SYM-01",
+      "driver": "install",
+      "prior_product_sha": "984db034ca728ac79f93ed0f8311f2cce2e37e0f",
+      "red_commit": "8bd53e85d0ca8c557a11bf4a8aa5dc63803a4d32",
+      "green_commit": "ed36249f0133b61f00abad09f04df5e69bea7ad2",
+      "red_assertion": "SYM-01.discover_default_sources",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-01", "--driver", "install"]
+    },
+    {
+      "join": "join-1",
+      "guarantee": "SYM-02::install - Production --no-dev boot with Defines/References markers and no dev analyzer",
+      "scenario_id": "SYM-02",
+      "driver": "install",
+      "prior_product_sha": "984db034ca728ac79f93ed0f8311f2cce2e37e0f",
+      "red_commit": "8bd53e85d0ca8c557a11bf4a8aa5dc63803a4d32",
+      "green_commit": "ed36249f0133b61f00abad09f04df5e69bea7ad2",
+      "red_assertion": "SYM-02.markers_reflection_instantiation",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-02", "--driver", "install"]
+    },
+    {
+      "join": "join-1",
+      "guarantee": "SYM-03::cli - Package-authored vocabulary, import alias, reversed named args, unrelated domain isolation",
+      "scenario_id": "SYM-03",
+      "driver": "cli",
+      "prior_product_sha": "984db034ca728ac79f93ed0f8311f2cce2e37e0f",
+      "red_commit": "8bd53e85d0ca8c557a11bf4a8aa5dc63803a4d32",
+      "green_commit": "ed36249f0133b61f00abad09f04df5e69bea7ad2",
+      "red_assertion": "SYM-03.panel_target_resolved",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-03", "--driver", "cli"]
+    },
+    {
+      "join": "join-1",
+      "guarantee": "SYM-04::cli - Complete missing vs incomplete scan unknown gap vs restored resolved without stale miss cache",
+      "scenario_id": "SYM-04",
+      "driver": "cli",
+      "prior_product_sha": "984db034ca728ac79f93ed0f8311f2cce2e37e0f",
+      "red_commit": "8bd53e85d0ca8c557a11bf4a8aa5dc63803a4d32",
+      "green_commit": "ed36249f0133b61f00abad09f04df5e69bea7ad2",
+      "red_assertion": "SYM-04.complete_missing_state",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-04", "--driver", "cli"]
+    },
+    {
+      "join": "join-1",
+      "guarantee": "SYM-05::cli - Composed route names, distinct sites on same method, literal refs and dynamic Twig gap",
+      "scenario_id": "SYM-05",
+      "driver": "cli",
+      "prior_product_sha": "984db034ca728ac79f93ed0f8311f2cce2e37e0f",
+      "red_commit": "8bd53e85d0ca8c557a11bf4a8aa5dc63803a4d32",
+      "green_commit": "ed36249f0133b61f00abad09f04df5e69bea7ad2",
+      "red_assertion": "SYM-05.show_route_resolved_with_3_refs",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-05", "--driver", "cli"]
+    },
+    {
+      "join": "join-1",
+      "guarantee": "Package unit suites & pure Domain resolver extraction rehearsal",
+      "scenario_id": "PKG-ISOLATION",
+      "driver": "phpunit",
+      "prior_product_sha": "984db034ca728ac79f93ed0f8311f2cce2e37e0f",
+      "red_commit": "8bd53e85d0ca8c557a11bf4a8aa5dc63803a4d32",
+      "green_commit": "ed36249f0133b61f00abad09f04df5e69bea7ad2",
+      "red_assertion": "MarkersTest/ResolverTest/BundleRegistrationTest",
+      "command": ["python3", "tools/symantics-ci.py", "rehearse-extraction"]
+    },
+    {
+      "join": "join-2",
+      "guarantee": "SYM-03::lsp - Live stdio LSP resolves package-authored vocabulary and unrelated domain",
+      "scenario_id": "SYM-03",
+      "driver": "lsp",
+      "prior_product_sha": "b9106c582eceddc3fa757fb224de0508759b5165",
+      "red_commit": "48222d070fd70a64654c233c873b2220fb2df47f",
+      "green_commit": "a6ddbda6b7de3f9008a3c56bd9ce4000904962aa",
+      "red_assertion": "SYM-03.lsp_panel_target_resolved",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-03", "--driver", "lsp"]
+    },
+    {
+      "join": "join-2",
+      "guarantee": "SYM-03::serena - Unmodified Serena MCP session resolves package-authored vocabulary alongside native tools",
+      "scenario_id": "SYM-03",
+      "driver": "serena",
+      "prior_product_sha": "b9106c582eceddc3fa757fb224de0508759b5165",
+      "red_commit": "48222d070fd70a64654c233c873b2220fb2df47f",
+      "green_commit": "a6ddbda6b7de3f9008a3c56bd9ce4000904962aa",
+      "red_assertion": "SYM-03.serena_panel_target_resolved",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-03", "--driver", "serena"]
+    },
+    {
+      "join": "join-2",
+      "guarantee": "SYM-03::mate - Isolated Symfony AI Mate client discovers and calls thin Symantics extension",
+      "scenario_id": "SYM-03",
+      "driver": "mate",
+      "prior_product_sha": "b9106c582eceddc3fa757fb224de0508759b5165",
+      "red_commit": "48222d070fd70a64654c233c873b2220fb2df47f",
+      "green_commit": "a6ddbda6b7de3f9008a3c56bd9ce4000904962aa",
+      "red_assertion": "SYM-03.mate_panel_target_resolved",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-03", "--driver", "mate"]
+    },
+    {
+      "join": "join-2",
+      "guarantee": "SYM-06::runtime - Source route collisions stay ambiguous while trusted runtime shows Symfony last-registration-wins",
+      "scenario_id": "SYM-06",
+      "driver": "runtime",
+      "prior_product_sha": "b9106c582eceddc3fa757fb224de0508759b5165",
+      "red_commit": "48222d070fd70a64654c233c873b2220fb2df47f",
+      "green_commit": "a6ddbda6b7de3f9008a3c56bd9ce4000904962aa",
+      "red_assertion": "SYM-06.runtime_observation_available",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-06", "--driver", "runtime"]
+    },
+    {
+      "join": "join-2",
+      "guarantee": "SYM-07::cli - Live buffer grammar edit, stale snapshot rejection, and disk preservation (pre-existing characterization)",
+      "scenario_id": "SYM-07",
+      "driver": "cli",
+      "prior_product_sha": "b9106c582eceddc3fa757fb224de0508759b5165",
+      "red_commit": "48222d070fd70a64654c233c873b2220fb2df47f",
+      "green_commit": "a6ddbda6b7de3f9008a3c56bd9ce4000904962aa",
+      "red_assertion": "pre_existing_characterization",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-07", "--driver", "cli"]
+    },
+    {
+      "join": "join-2",
+      "guarantee": "SYM-07::lsp - Ordered live buffer edits in one LSP session move definition/references and restore on close",
+      "scenario_id": "SYM-07",
+      "driver": "lsp",
+      "prior_product_sha": "b9106c582eceddc3fa757fb224de0508759b5165",
+      "red_commit": "48222d070fd70a64654c233c873b2220fb2df47f",
+      "green_commit": "a6ddbda6b7de3f9008a3c56bd9ce4000904962aa",
+      "red_assertion": "SYM-07.lsp_edited_definition_checkout_icon",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-07", "--driver", "lsp"]
+    },
+    {
+      "join": "join-2",
+      "guarantee": "SYM-07::serena - Persistent Serena MCP session rejects stale snapshot on buffer edit and resolves updated target",
+      "scenario_id": "SYM-07",
+      "driver": "serena",
+      "prior_product_sha": "b9106c582eceddc3fa757fb224de0508759b5165",
+      "red_commit": "48222d070fd70a64654c233c873b2220fb2df47f",
+      "green_commit": "a6ddbda6b7de3f9008a3c56bd9ce4000904962aa",
+      "red_assertion": "SYM-07.serena_edited_target_checkout_icon",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-07", "--driver", "serena"]
+    },
+    {
+      "join": "join-2",
+      "guarantee": "SYM-08::lsp - CRLF + non-BMP UTF-16 positioning, syntax-error diagnostic/withholding, repair & close in one process",
+      "scenario_id": "SYM-08",
+      "driver": "lsp",
+      "prior_product_sha": "b9106c582eceddc3fa757fb224de0508759b5165",
+      "red_commit": "48222d070fd70a64654c233c873b2220fb2df47f",
+      "green_commit": "a6ddbda6b7de3f9008a3c56bd9ce4000904962aa",
+      "red_assertion": "SYM-08.lsp_definition_checkout",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-08", "--driver", "lsp"]
+    },
+    {
+      "join": "join-2",
+      "guarantee": "SYM-09::cli - Untrusted workspace canary never executes, project binary refused, host-isolated analyzer resolves statically",
+      "scenario_id": "SYM-09",
+      "driver": "cli",
+      "prior_product_sha": "b9106c582eceddc3fa757fb224de0508759b5165",
+      "red_commit": "48222d070fd70a64654c233c873b2220fb2df47f",
+      "green_commit": "a6ddbda6b7de3f9008a3c56bd9ce4000904962aa",
+      "red_assertion": "SYM-09.cli_trust_refused",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-09", "--driver", "cli"]
+    },
+    {
+      "join": "join-2",
+      "guarantee": "SYM-09::serena - Serena enforces project execution denial and resolves statically via host analyzer without running canary",
+      "scenario_id": "SYM-09",
+      "driver": "serena",
+      "prior_product_sha": "b9106c582eceddc3fa757fb224de0508759b5165",
+      "red_commit": "48222d070fd70a64654c233c873b2220fb2df47f",
+      "green_commit": "a6ddbda6b7de3f9008a3c56bd9ce4000904962aa",
+      "red_assertion": "SYM-09.serena_trust_refused",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-09", "--driver", "serena"]
+    },
+    {
+      "join": "join-2",
+      "guarantee": "SYM-10::cli - Multi-workspace snapshot isolation (pre-existing characterization)",
+      "scenario_id": "SYM-10",
+      "driver": "cli",
+      "prior_product_sha": "b9106c582eceddc3fa757fb224de0508759b5165",
+      "red_commit": "48222d070fd70a64654c233c873b2220fb2df47f",
+      "green_commit": "a6ddbda6b7de3f9008a3c56bd9ce4000904962aa",
+      "red_assertion": "pre_existing_characterization",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-10", "--driver", "cli"]
+    },
+    {
+      "join": "join-2",
+      "guarantee": "SYM-10::serena - Persistent Serena MCP session isolates snapshots across two identical-path workspaces",
+      "scenario_id": "SYM-10",
+      "driver": "serena",
+      "prior_product_sha": "b9106c582eceddc3fa757fb224de0508759b5165",
+      "red_commit": "48222d070fd70a64654c233c873b2220fb2df47f",
+      "green_commit": "a6ddbda6b7de3f9008a3c56bd9ce4000904962aa",
+      "red_assertion": "SYM-10.serena_roots_resolved_independently",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-10", "--driver", "serena"]
+    },
+    {
+      "join": "join-2",
+      "guarantee": "SYM-17::runtime - Declared redirect obligation stays resolved while wrong 302 Location fails independent check distinctly",
+      "scenario_id": "SYM-17",
+      "driver": "runtime",
+      "prior_product_sha": "b9106c582eceddc3fa757fb224de0508759b5165",
+      "red_commit": "48222d070fd70a64654c233c873b2220fb2df47f",
+      "green_commit": "a6ddbda6b7de3f9008a3c56bd9ce4000904962aa",
+      "red_assertion": "SYM-17.runtime_distinct_verdict",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-17", "--driver", "runtime"]
+    },
+    {
+      "join": "join-3",
+      "guarantee": "SYM-11::mail - Pinned Demo comment notification links to exact comment row and explains 6-node chain separating registration from execution",
+      "scenario_id": "SYM-11",
+      "driver": "mail",
+      "prior_product_sha": "ccc477c7dde6342805492b91563d30b4f6b8dbc2",
+      "red_commit": "d0500dde38b69e3154783e76d6bb22a06f3f4858",
+      "green_commit": "afcacdf9373b946d5c521b15c5fd4a4c1d8db8d0",
+      "red_assertion": "SYM-11.explain_notification_chain_present",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-11", "--driver", "mail"]
+    },
+    {
+      "join": "join-3",
+      "guarantee": "SYM-12::mail - Changing Twig anchor prefix breaks email destination while preserving POST/text, detected as fragment.mismatch and restored",
+      "scenario_id": "SYM-12",
+      "driver": "mail",
+      "prior_product_sha": "ccc477c7dde6342805492b91563d30b4f6b8dbc2",
+      "red_commit": "d0500dde38b69e3154783e76d6bb22a06f3f4858",
+      "green_commit": "afcacdf9373b946d5c521b15c5fd4a4c1d8db8d0",
+      "red_assertion": "SYM-12.explain_fragment_mismatch_finding",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-12", "--driver", "mail"]
+    },
+    {
+      "join": "join-3",
+      "guarantee": "SYM-13::browser - Real Playwright Demo live search 2-char threshold matches Symantics Twig->LiveProp->getter->repository explanation",
+      "scenario_id": "SYM-13",
+      "driver": "browser",
+      "prior_product_sha": "ccc477c7dde6342805492b91563d30b4f6b8dbc2",
+      "red_commit": "d0500dde38b69e3154783e76d6bb22a06f3f4858",
+      "green_commit": "afcacdf9373b946d5c521b15c5fd4a4c1d8db8d0",
+      "red_assertion": "SYM-13.explain_live_search_chain_present",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-13", "--driver", "browser"]
+    },
+    {
+      "join": "join-3",
+      "guarantee": "SYM-14::browser - Raising search min length 2->3->2 updates browser behavior, fresh Symantics explanation, rejects stale 2-char snapshot, and generalizes",
+      "scenario_id": "SYM-14",
+      "driver": "browser",
+      "prior_product_sha": "ccc477c7dde6342805492b91563d30b4f6b8dbc2",
+      "red_commit": "d0500dde38b69e3154783e76d6bb22a06f3f4858",
+      "green_commit": "afcacdf9373b946d5c521b15c5fd4a4c1d8db8d0",
+      "red_assertion": "SYM-14.mutated.explain_live_search_chain_present",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-14", "--driver", "browser"]
+    },
+    {
+      "join": "join-4",
+      "guarantee": "SYM-15::search - Blinded 4-arm retrieval comparison (FTS5/vector/hybrid/hybrid+graph) with real frozen Ollama embeddings, zero distractor edges, and disabled-embeddings fallback",
+      "scenario_id": "SYM-15",
+      "driver": "search",
+      "prior_product_sha": "fa20fa9b9f281f3be5df8229f968703f84bac571",
+      "red_commit": "7ac9d1a3db97d7aa646a36643260eb7bdbeaf464",
+      "green_commit": "43763f571393ef70d0ff1fae757ddc08465ef250",
+      "red_assertion": "SYM-15.required_arms_present",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-15", "--driver", "search"]
+    },
+    {
+      "join": "join-4",
+      "guarantee": "SYM-16::proof - CUE inventory validation, bidirectional CLI reconciliation, AnTT uniqueness proof + antt-core slow-kernel replay, owner-collapse counterexample rejection",
+      "scenario_id": "SYM-16",
+      "driver": "proof",
+      "prior_product_sha": "fa20fa9b9f281f3be5df8229f968703f84bac571",
+      "red_commit": "7ac9d1a3db97d7aa646a36643260eb7bdbeaf464",
+      "green_commit": "43763f571393ef70d0ff1fae757ddc08465ef250",
+      "red_assertion": "SYM-16.cue_inventory_valid",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-16", "--driver", "proof"]
+    },
+    {
+      "join": "join-4",
+      "guarantee": "SYM-18::audit - Independent reconciler rejects omitted, duplicated, skipped, misattributed receipts and wrong fault assertions while preserving healthy control",
+      "scenario_id": "SYM-18",
+      "driver": "audit",
+      "prior_product_sha": "a320aa113bca30c5814153b0e007009eb3a6ee28",
+      "red_commit": "433adfb13f6f579072806c3c7c811f79e331b54a",
+      "green_commit": "b4ce046b5e58bb2665d2f8670a55f06cb9363218",
+      "red_assertion": "SYM-18.reject_omitted_execution",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-18", "--driver", "audit"]
+    }
+  ]
+}

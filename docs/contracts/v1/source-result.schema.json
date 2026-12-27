@@ -1,0 +1,156 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://minspec.dev/schemas/symantics/v1/source-result.schema.json",
+  "title": "Symantics semantic lookup result (v1)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "scope",
+    "snapshot",
+    "key",
+    "state",
+    "gaps",
+    "definitions",
+    "references"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["application", "environment", "view"],
+      "properties": {
+        "application": { "$ref": "#/$defs/nonEmptyText" },
+        "environment": { "$ref": "#/$defs/nonEmptyText" },
+        "view": { "const": "source" }
+      }
+    },
+    "snapshot": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "key": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["domain", "value"],
+      "properties": {
+        "domain": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"
+        },
+        "value": {
+          "$ref": "#/$defs/nonEmptyText",
+          "not": {
+            "pattern": "(^ | $|[\\u0000-\\u001f\\u007f-\\u009f])"
+          }
+        }
+      }
+    },
+    "state": {
+      "enum": ["resolved", "missing", "ambiguous", "unknown"]
+    },
+    "gaps": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["definitions", "references"],
+      "properties": {
+        "definitions": { "$ref": "#/$defs/gaps" },
+        "references": { "$ref": "#/$defs/gaps" }
+      }
+    },
+    "definitions": { "$ref": "#/$defs/sites" },
+    "references": { "$ref": "#/$defs/sites" }
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "state": { "const": "unknown" },
+        "gaps": {
+          "properties": {
+            "definitions": { "minItems": 1 }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "state": { "const": "resolved" },
+        "gaps": {
+          "properties": {
+            "definitions": { "maxItems": 0 }
+          }
+        },
+        "definitions": { "minItems": 1, "maxItems": 1 }
+      }
+    },
+    {
+      "properties": {
+        "state": { "const": "missing" },
+        "gaps": {
+          "properties": {
+            "definitions": { "maxItems": 0 }
+          }
+        },
+        "definitions": { "maxItems": 0 }
+      }
+    },
+    {
+      "properties": {
+        "state": { "const": "ambiguous" },
+        "gaps": {
+          "properties": {
+            "definitions": { "maxItems": 0 }
+          }
+        },
+        "definitions": { "minItems": 2 }
+      }
+    }
+  ],
+  "$defs": {
+    "nonEmptyText": {
+      "type": "string",
+      "minLength": 1
+    },
+    "gaps": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/nonEmptyText" }
+    },
+    "sites": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/site" }
+    },
+    "site": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["owner", "file", "rule", "line", "bytes", "ordinal"],
+      "properties": {
+        "owner": { "$ref": "#/$defs/nonEmptyText" },
+        "file": { "$ref": "#/$defs/nonEmptyText" },
+        "rule": { "$ref": "#/$defs/nonEmptyText" },
+        "line": { "type": "integer", "minimum": 1 },
+        "ordinal": { "type": "integer", "minimum": 0 },
+        "bytes": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 2,
+              "prefixItems": [
+                { "type": "integer", "minimum": 0 },
+                { "type": "integer", "minimum": 1 }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,31 @@
+{
+    "execution_id": "SYM-07::cli",
+    "scenario_id": "SYM-07",
+    "driver": "cli",
+    "status": "passed",
+    "assertion_id": null,
+    "expected": null,
+    "observed": null,
+    "failure_class": null,
+    "failure_message": null,
+    "steps_reached": [
+        "Given the installed checkout panel and icon vocabulary and its disk snapshot",
+        "When I change only the Opens parameter marker from \"demo.panel\" to \"demo.icon\" in a buffer",
+        "Then the same checkout use navigates to CheckoutIcon and disappears from CheckoutPanel references",
+        "And the freshness check required by that driver rejects the obsolete answer",
+        "When I discard the buffer",
+        "Then navigation returns to CheckoutPanel and all fixture source files retain their original bytes"
+    ],
+    "positive_controls": {
+        "cli_disk_snapshot_control": {
+            "passed": true,
+            "detail": {
+                "exitCode": 0,
+                "snapshot": "snap-sym07-cli-001"
+            }
+        }
+    },
+    "duration_seconds": 1.85,
+    "candidate_sha": "4f8b2c19e0d3a756c4b1e8f290a6d3c5e7f1a2b4",
+    "recorded_at": "2026-12-27T18:00:07+00:00"
+}

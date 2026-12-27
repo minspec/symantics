@@ -1,0 +1,19 @@
+<article class="topic">
+    <h1>{{ topic.title }}</h1>
+
+    <div class="topic-tags">
+        {% for tag in topic.tags %}
+            <a name="tag_{{ tag.id }}"></a>
+            <span>{{ tag.label }}</span>
+        {% endfor %}
+    </div>
+
+    <section class="topic-notes">
+        {% for note in topic.notes %}
+            <div class="topic-note">
+                <a name="note_{{ note.id }}"></a>
+                <p>{{ note.body }}</p>
+            </div>
+        {% endfor %}
+    </section>
+</article>

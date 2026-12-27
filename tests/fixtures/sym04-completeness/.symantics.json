@@ -1,0 +1,7 @@
+{
+    "sources": [
+        "src/Vocabulary",
+        "src/Page",
+        "src/Components/AccordionItem.php"
+    ]
+}

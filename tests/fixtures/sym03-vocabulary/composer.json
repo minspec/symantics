@@ -1,0 +1,21 @@
+{
+    "name": "fixture/sym03-consumer",
+    "description": "Independent consumer fixture for SYM-03 vocabulary binding.",
+    "type": "project",
+    "license": "MIT",
+    "minimum-stability": "stable",
+    "prefer-stable": true,
+    "require": {
+        "php": ">=8.4",
+        "fixture/demo-vocab": "^0.1",
+        "minspec/symantics-attributes": "^0.1"
+    },
+    "require-dev": {
+        "minspec/symantics-analysis": "^0.1"
+    },
+    "autoload": {
+        "psr-4": {
+            "Fixture\\App\\": "src/"
+        }
+    }
+}

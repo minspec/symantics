@@ -1,0 +1,18 @@
+{
+    "schema_version": 1,
+    "fault_id": "fault-sym05-drop-route-prefix",
+    "execution_id": "SYM-05::cli",
+    "scenario_id": "SYM-05",
+    "driver": "cli",
+    "candidate_sha": "4f8b2c19e0d3a756c4b1e8f290a6d3c5e7f1a2b4",
+    "target_file": "packages/analysis/src/Extraction/RoutePrefixResolver.php",
+    "designated_assertion": "SYM-05.show_route_resolved_with_3_refs",
+    "observed_assertion": "SYM-05.show_route_resolved_with_3_refs",
+    "fault_loaded": true,
+    "clean_passed": true,
+    "faulty_failed": true,
+    "controls_passed": true,
+    "restored": true,
+    "extra_failures": [],
+    "recorded_at": "2026-12-27T18:05:00+00:00"
+}

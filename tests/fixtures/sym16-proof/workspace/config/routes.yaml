@@ -1,0 +1,6 @@
+shop_controllers:
+    resource:
+        path: ../src/Shop/
+        namespace: Fixture\Proof\Shop
+    type: attribute
+    name_prefix: web_

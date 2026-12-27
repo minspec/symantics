@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">
+    <file source-language="en" target-language="en" datatype="plaintext" original="file.ext">
+        <body>
+            <trans-unit id="alert.note_published.body">
+                <source>alert.note_published.body</source>
+                <target><![CDATA[Topic "{title}" received a new note. Open <a href="{link}">the note</a>.]]></target>
+            </trans-unit>
+        </body>
+    </file>
+</xliff>
