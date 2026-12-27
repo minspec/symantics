@@ -11,6 +11,10 @@ Provides the exact same commands locally and inside GitHub Actions:
 - rehearse-extraction   Copy only packages/analysis/src/Domain + its focused ResolverTest
                         into a disposable dir and run PHPUnit with no other checkout access
 - run-scenario          Run one scenario through one selected driver via Behat
+- run-driver            Run every planned scenario for one driver tag via Behat
+- reconcile             Reconcile a Gherkin execution plan against raw receipts & fault reports
+- calibrate-faults      Run the controlled four-arm fault calibration suite
+- replay-red-green      Replay historical RED -> GREEN ledger commits in detached worktrees
 """
 
 from __future__ import annotations
@@ -363,6 +367,132 @@ def cmd_run_scenario(args: argparse.Namespace) -> int:
     return proc.returncode
 
 
+def cmd_run_driver(args: argparse.Namespace) -> int:
+    plan_proc = run_cmd(
+        [
+            sys.executable,
+            str(REPO_ROOT / "tests/verifier/plan.py"),
+            "--driver",
+            args.driver,
+        ],
+        check=False,
+    )
+    if plan_proc.returncode != 0:
+        sys.stderr.write(plan_proc.stderr)
+        return plan_proc.returncode
+
+    plan_data = json.loads(plan_proc.stdout)
+    selected = plan_data.get("selected_executions", [])
+    if not isinstance(selected, list) or not selected:
+        sys.stderr.write(f"No planned executions found for driver {args.driver!r}.\n")
+        return 2
+
+    failures: list[str] = []
+    results: list[dict[str, object]] = []
+    for ex in selected:
+        scenario_id = str(ex["scenario_id"])
+        driver = str(ex["driver"])
+        exec_id = str(ex["execution_id"])
+        sys.stdout.write(f"=== Running {exec_id} ===\n")
+        sys.stdout.flush()
+
+        sc_args = argparse.Namespace(
+            php=args.php,
+            composer=args.composer,
+            scenario=scenario_id,
+            driver=driver,
+            receipt_dir=args.receipt_dir,
+            artifacts_repo=args.artifacts_repo,
+        )
+        rc = cmd_run_scenario(sc_args)
+        results.append({"execution_id": exec_id, "exit_code": rc, "ok": rc == 0})
+        if rc != 0:
+            failures.append(exec_id)
+
+    summary = {
+        "driver": args.driver,
+        "planned_count": len(selected),
+        "passed_count": len(selected) - len(failures),
+        "failed_ids": failures,
+        "ok": len(failures) == 0,
+        "executions": results,
+    }
+    sys.stdout.write(json.dumps(summary, indent=2) + "\n")
+    return 0 if not failures else 1
+
+
+def cmd_reconcile(args: argparse.Namespace) -> int:
+    cmd = [
+        sys.executable,
+        str(REPO_ROOT / "tests/verifier/reconcile.py"),
+        "--plan",
+        str(args.plan),
+        "--receipts-dir",
+        str(args.receipts_dir),
+    ]
+    if args.candidate_sha:
+        cmd.extend(["--candidate-sha", args.candidate_sha])
+    for fpath in args.fault_report or []:
+        cmd.extend(["--fault-report", str(fpath)])
+    if args.out:
+        cmd.extend(["--out", str(args.out)])
+
+    proc = run_cmd(cmd, cwd=REPO_ROOT, check=False)
+    sys.stdout.write(proc.stdout)
+    if proc.stderr:
+        sys.stderr.write(proc.stderr)
+    return proc.returncode
+
+
+def cmd_calibrate_faults(args: argparse.Namespace) -> int:
+    cmd = [
+        sys.executable,
+        str(REPO_ROOT / "tests/verifier/calibrate_faults.py"),
+        "--php",
+        args.php or "php",
+        "--composer",
+        args.composer or "composer",
+    ]
+    if args.faults:
+        cmd.append("--faults")
+        cmd.extend(args.faults)
+    if args.out:
+        cmd.extend(["--out", str(args.out)])
+
+    proc = run_cmd(cmd, cwd=REPO_ROOT, check=False)
+    sys.stdout.write(proc.stdout)
+    if proc.stderr:
+        sys.stderr.write(proc.stderr)
+    return proc.returncode
+
+
+def cmd_replay_red_green(args: argparse.Namespace) -> int:
+    cmd = [
+        sys.executable,
+        str(REPO_ROOT / "tests/verifier/replay_red_green.py"),
+        "--php",
+        args.php or "php",
+        "--composer",
+        args.composer or "composer",
+    ]
+    if args.ledger:
+        cmd.extend(["--ledger", str(args.ledger)])
+    if args.scenarios:
+        cmd.append("--scenarios")
+        cmd.extend(args.scenarios)
+    if args.join:
+        cmd.append("--join")
+        cmd.extend(args.join)
+    if args.out:
+        cmd.extend(["--out", str(args.out)])
+
+    proc = run_cmd(cmd, cwd=REPO_ROOT, check=False)
+    sys.stdout.write(proc.stdout)
+    if proc.stderr:
+        sys.stderr.write(proc.stderr)
+    return proc.returncode
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Symantics CI & developer CLI")
     parser.add_argument("--php", default=None, help="PHP binary override")
@@ -400,6 +530,32 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--receipt-dir", default=None)
     p_run.add_argument("--artifacts-repo", default=None)
     p_run.set_defaults(func=cmd_run_scenario)
+
+    p_drv = sub.add_parser("run-driver")
+    p_drv.add_argument("--driver", required=True)
+    p_drv.add_argument("--receipt-dir", default=None)
+    p_drv.add_argument("--artifacts-repo", default=None)
+    p_drv.set_defaults(func=cmd_run_driver)
+
+    p_rec = sub.add_parser("reconcile")
+    p_rec.add_argument("--plan", required=True)
+    p_rec.add_argument("--receipts-dir", required=True)
+    p_rec.add_argument("--candidate-sha", default=None)
+    p_rec.add_argument("--fault-report", action="append", default=None)
+    p_rec.add_argument("--out", default=None)
+    p_rec.set_defaults(func=cmd_reconcile)
+
+    p_cal = sub.add_parser("calibrate-faults")
+    p_cal.add_argument("--faults", nargs="*", default=None)
+    p_cal.add_argument("--out", default=None)
+    p_cal.set_defaults(func=cmd_calibrate_faults)
+
+    p_rep = sub.add_parser("replay-red-green")
+    p_rep.add_argument("--ledger", default=None)
+    p_rep.add_argument("--scenarios", nargs="*", default=None)
+    p_rep.add_argument("--join", nargs="*", default=None)
+    p_rep.add_argument("--out", default=None)
+    p_rep.set_defaults(func=cmd_replay_red_green)
 
     args = parser.parse_args(argv)
     return int(args.func(args))
