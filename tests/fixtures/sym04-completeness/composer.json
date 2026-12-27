@@ -1,0 +1,20 @@
+{
+    "name": "fixture/sym04-completeness",
+    "description": "Independent consumer fixture for SYM-04 completeness and gap handling.",
+    "type": "project",
+    "license": "MIT",
+    "minimum-stability": "stable",
+    "prefer-stable": true,
+    "require": {
+        "php": ">=8.4",
+        "minspec/symantics-attributes": "^0.1"
+    },
+    "require-dev": {
+        "minspec/symantics-analysis": "^0.1"
+    },
+    "autoload": {
+        "psr-4": {
+            "Fixture\\Ui\\": "src/"
+        }
+    }
+}

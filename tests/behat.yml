@@ -1,9 +1,0 @@
-default:
-  suites:
-    experience:
-      paths:
-        - '%paths.base%/../features'
-      contexts:
-        - Minspec\Symantics\Acceptance\ExperienceContext
-  formatters:
-    pretty: true

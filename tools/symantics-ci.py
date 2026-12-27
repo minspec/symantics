@@ -351,7 +351,7 @@ def cmd_run_scenario(args: argparse.Namespace) -> int:
         args.php or "php",
         str(behat_bin),
         "--config",
-        str(REPO_ROOT / "tests/behat.yml"),
+        str(REPO_ROOT / "tests/behat.php"),
         "--strict",
         "--tags",
         tag_expr,

@@ -1,0 +1,6 @@
+controllers:
+    resource:
+        path: ../src/Controller/
+        namespace: Fixture\Routes\Controller
+    type: attribute
+    name_prefix: web_
