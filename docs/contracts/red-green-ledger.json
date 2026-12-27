@@ -209,6 +209,50 @@
       "green_commit": "a6ddbda6b7de3f9008a3c56bd9ce4000904962aa",
       "red_assertion": "SYM-17.runtime_distinct_verdict",
       "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-17", "--driver", "runtime"]
+    },
+    {
+      "join": "join-3",
+      "guarantee": "SYM-11::mail - Pinned Demo comment notification links to exact comment row and explains 6-node chain separating registration from execution",
+      "scenario_id": "SYM-11",
+      "driver": "mail",
+      "prior_product_sha": "ccc477c7dde6342805492b91563d30b4f6b8dbc2",
+      "red_commit": "d0500dde38b69e3154783e76d6bb22a06f3f4858",
+      "green_commit": "afcacdf9373b946d5c521b15c5fd4a4c1d8db8d0",
+      "red_assertion": "SYM-11.explain_notification_chain_present",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-11", "--driver", "mail"]
+    },
+    {
+      "join": "join-3",
+      "guarantee": "SYM-12::mail - Changing Twig anchor prefix breaks email destination while preserving POST/text, detected as fragment.mismatch and restored",
+      "scenario_id": "SYM-12",
+      "driver": "mail",
+      "prior_product_sha": "ccc477c7dde6342805492b91563d30b4f6b8dbc2",
+      "red_commit": "d0500dde38b69e3154783e76d6bb22a06f3f4858",
+      "green_commit": "afcacdf9373b946d5c521b15c5fd4a4c1d8db8d0",
+      "red_assertion": "SYM-12.explain_fragment_mismatch_finding",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-12", "--driver", "mail"]
+    },
+    {
+      "join": "join-3",
+      "guarantee": "SYM-13::browser - Real Playwright Demo live search 2-char threshold matches Symantics Twig->LiveProp->getter->repository explanation",
+      "scenario_id": "SYM-13",
+      "driver": "browser",
+      "prior_product_sha": "ccc477c7dde6342805492b91563d30b4f6b8dbc2",
+      "red_commit": "d0500dde38b69e3154783e76d6bb22a06f3f4858",
+      "green_commit": "afcacdf9373b946d5c521b15c5fd4a4c1d8db8d0",
+      "red_assertion": "SYM-13.explain_live_search_chain_present",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-13", "--driver", "browser"]
+    },
+    {
+      "join": "join-3",
+      "guarantee": "SYM-14::browser - Raising search min length 2->3->2 updates browser behavior, fresh Symantics explanation, rejects stale 2-char snapshot, and generalizes",
+      "scenario_id": "SYM-14",
+      "driver": "browser",
+      "prior_product_sha": "ccc477c7dde6342805492b91563d30b4f6b8dbc2",
+      "red_commit": "d0500dde38b69e3154783e76d6bb22a06f3f4858",
+      "green_commit": "afcacdf9373b946d5c521b15c5fd4a4c1d8db8d0",
+      "red_assertion": "SYM-14.mutated.explain_live_search_chain_present",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-14", "--driver", "browser"]
     }
   ]
 }
