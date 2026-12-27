@@ -66,6 +66,149 @@
       "green_commit": "ed36249f0133b61f00abad09f04df5e69bea7ad2",
       "red_assertion": "MarkersTest/ResolverTest/BundleRegistrationTest",
       "command": ["python3", "tools/symantics-ci.py", "rehearse-extraction"]
+    },
+    {
+      "join": "join-2",
+      "guarantee": "SYM-03::lsp - Live stdio LSP resolves package-authored vocabulary and unrelated domain",
+      "scenario_id": "SYM-03",
+      "driver": "lsp",
+      "prior_product_sha": "b9106c582eceddc3fa757fb224de0508759b5165",
+      "red_commit": "48222d070fd70a64654c233c873b2220fb2df47f",
+      "green_commit": "a6ddbda6b7de3f9008a3c56bd9ce4000904962aa",
+      "red_assertion": "SYM-03.lsp_panel_target_resolved",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-03", "--driver", "lsp"]
+    },
+    {
+      "join": "join-2",
+      "guarantee": "SYM-03::serena - Unmodified Serena MCP session resolves package-authored vocabulary alongside native tools",
+      "scenario_id": "SYM-03",
+      "driver": "serena",
+      "prior_product_sha": "b9106c582eceddc3fa757fb224de0508759b5165",
+      "red_commit": "48222d070fd70a64654c233c873b2220fb2df47f",
+      "green_commit": "a6ddbda6b7de3f9008a3c56bd9ce4000904962aa",
+      "red_assertion": "SYM-03.serena_panel_target_resolved",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-03", "--driver", "serena"]
+    },
+    {
+      "join": "join-2",
+      "guarantee": "SYM-03::mate - Isolated Symfony AI Mate client discovers and calls thin Symantics extension",
+      "scenario_id": "SYM-03",
+      "driver": "mate",
+      "prior_product_sha": "b9106c582eceddc3fa757fb224de0508759b5165",
+      "red_commit": "48222d070fd70a64654c233c873b2220fb2df47f",
+      "green_commit": "a6ddbda6b7de3f9008a3c56bd9ce4000904962aa",
+      "red_assertion": "SYM-03.mate_panel_target_resolved",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-03", "--driver", "mate"]
+    },
+    {
+      "join": "join-2",
+      "guarantee": "SYM-06::runtime - Source route collisions stay ambiguous while trusted runtime shows Symfony last-registration-wins",
+      "scenario_id": "SYM-06",
+      "driver": "runtime",
+      "prior_product_sha": "b9106c582eceddc3fa757fb224de0508759b5165",
+      "red_commit": "48222d070fd70a64654c233c873b2220fb2df47f",
+      "green_commit": "a6ddbda6b7de3f9008a3c56bd9ce4000904962aa",
+      "red_assertion": "SYM-06.runtime_observation_available",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-06", "--driver", "runtime"]
+    },
+    {
+      "join": "join-2",
+      "guarantee": "SYM-07::cli - Live buffer grammar edit, stale snapshot rejection, and disk preservation (pre-existing characterization)",
+      "scenario_id": "SYM-07",
+      "driver": "cli",
+      "prior_product_sha": "b9106c582eceddc3fa757fb224de0508759b5165",
+      "red_commit": "48222d070fd70a64654c233c873b2220fb2df47f",
+      "green_commit": "a6ddbda6b7de3f9008a3c56bd9ce4000904962aa",
+      "red_assertion": "pre_existing_characterization",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-07", "--driver", "cli"]
+    },
+    {
+      "join": "join-2",
+      "guarantee": "SYM-07::lsp - Ordered live buffer edits in one LSP session move definition/references and restore on close",
+      "scenario_id": "SYM-07",
+      "driver": "lsp",
+      "prior_product_sha": "b9106c582eceddc3fa757fb224de0508759b5165",
+      "red_commit": "48222d070fd70a64654c233c873b2220fb2df47f",
+      "green_commit": "a6ddbda6b7de3f9008a3c56bd9ce4000904962aa",
+      "red_assertion": "SYM-07.lsp_edited_definition_checkout_icon",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-07", "--driver", "lsp"]
+    },
+    {
+      "join": "join-2",
+      "guarantee": "SYM-07::serena - Persistent Serena MCP session rejects stale snapshot on buffer edit and resolves updated target",
+      "scenario_id": "SYM-07",
+      "driver": "serena",
+      "prior_product_sha": "b9106c582eceddc3fa757fb224de0508759b5165",
+      "red_commit": "48222d070fd70a64654c233c873b2220fb2df47f",
+      "green_commit": "a6ddbda6b7de3f9008a3c56bd9ce4000904962aa",
+      "red_assertion": "SYM-07.serena_edited_target_checkout_icon",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-07", "--driver", "serena"]
+    },
+    {
+      "join": "join-2",
+      "guarantee": "SYM-08::lsp - CRLF + non-BMP UTF-16 positioning, syntax-error diagnostic/withholding, repair & close in one process",
+      "scenario_id": "SYM-08",
+      "driver": "lsp",
+      "prior_product_sha": "b9106c582eceddc3fa757fb224de0508759b5165",
+      "red_commit": "48222d070fd70a64654c233c873b2220fb2df47f",
+      "green_commit": "a6ddbda6b7de3f9008a3c56bd9ce4000904962aa",
+      "red_assertion": "SYM-08.lsp_definition_checkout",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-08", "--driver", "lsp"]
+    },
+    {
+      "join": "join-2",
+      "guarantee": "SYM-09::cli - Untrusted workspace canary never executes, project binary refused, host-isolated analyzer resolves statically",
+      "scenario_id": "SYM-09",
+      "driver": "cli",
+      "prior_product_sha": "b9106c582eceddc3fa757fb224de0508759b5165",
+      "red_commit": "48222d070fd70a64654c233c873b2220fb2df47f",
+      "green_commit": "a6ddbda6b7de3f9008a3c56bd9ce4000904962aa",
+      "red_assertion": "SYM-09.cli_trust_refused",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-09", "--driver", "cli"]
+    },
+    {
+      "join": "join-2",
+      "guarantee": "SYM-09::serena - Serena enforces project execution denial and resolves statically via host analyzer without running canary",
+      "scenario_id": "SYM-09",
+      "driver": "serena",
+      "prior_product_sha": "b9106c582eceddc3fa757fb224de0508759b5165",
+      "red_commit": "48222d070fd70a64654c233c873b2220fb2df47f",
+      "green_commit": "a6ddbda6b7de3f9008a3c56bd9ce4000904962aa",
+      "red_assertion": "SYM-09.serena_trust_refused",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-09", "--driver", "serena"]
+    },
+    {
+      "join": "join-2",
+      "guarantee": "SYM-10::cli - Multi-workspace snapshot isolation (pre-existing characterization)",
+      "scenario_id": "SYM-10",
+      "driver": "cli",
+      "prior_product_sha": "b9106c582eceddc3fa757fb224de0508759b5165",
+      "red_commit": "48222d070fd70a64654c233c873b2220fb2df47f",
+      "green_commit": "a6ddbda6b7de3f9008a3c56bd9ce4000904962aa",
+      "red_assertion": "pre_existing_characterization",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-10", "--driver", "cli"]
+    },
+    {
+      "join": "join-2",
+      "guarantee": "SYM-10::serena - Persistent Serena MCP session isolates snapshots across two identical-path workspaces",
+      "scenario_id": "SYM-10",
+      "driver": "serena",
+      "prior_product_sha": "b9106c582eceddc3fa757fb224de0508759b5165",
+      "red_commit": "48222d070fd70a64654c233c873b2220fb2df47f",
+      "green_commit": "a6ddbda6b7de3f9008a3c56bd9ce4000904962aa",
+      "red_assertion": "SYM-10.serena_roots_resolved_independently",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-10", "--driver", "serena"]
+    },
+    {
+      "join": "join-2",
+      "guarantee": "SYM-17::runtime - Declared redirect obligation stays resolved while wrong 302 Location fails independent check distinctly",
+      "scenario_id": "SYM-17",
+      "driver": "runtime",
+      "prior_product_sha": "b9106c582eceddc3fa757fb224de0508759b5165",
+      "red_commit": "48222d070fd70a64654c233c873b2220fb2df47f",
+      "green_commit": "a6ddbda6b7de3f9008a3c56bd9ce4000904962aa",
+      "red_assertion": "SYM-17.runtime_distinct_verdict",
+      "command": ["python3", "tools/symantics-ci.py", "run-scenario", "--scenario", "SYM-17", "--driver", "runtime"]
     }
   ]
 }

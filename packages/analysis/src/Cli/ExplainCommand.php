@@ -75,6 +75,8 @@ final class ExplainCommand extends AbstractSymanticsCommand
                 throw new InvalidRequestException('Explain requires either a semantic key or a source site.');
             }
 
+            $observation = is_array($stdin['observation'] ?? null) ? $stdin['observation'] : null;
+
             return $this->analyzer->explain(
                 projectRoot: $projectRoot,
                 keyInput: $keyInput,
@@ -84,6 +86,7 @@ final class ExplainCommand extends AbstractSymanticsCommand
                 app: $app,
                 env: $env,
                 buffers: $buffers,
+                observation: $observation,
             );
         });
     }

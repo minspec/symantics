@@ -9,6 +9,7 @@
 /packages/*/composer.lock
 /tests/vendor/
 /tests/.phpunit.cache
+/tests/browser/node_modules/
 /integrations/mate/vendor/
 /integrations/serena/.venv/
 /integrations/serena/**/__pycache__/

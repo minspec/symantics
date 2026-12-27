@@ -262,6 +262,7 @@ final class Analyzer
      * @param array{domain: string, value: string}|null $keyInput
      * @param array{file: string, line: int, byte?: ?int}|null $siteInput
      * @param array<string, string> $buffers
+     * @param array<string, mixed>|null $observation
      * @return array<string, mixed>
      */
     public function explain(
@@ -273,6 +274,7 @@ final class Analyzer
         ?string $app = null,
         ?string $env = null,
         array $buffers = [],
+        ?array $observation = null,
     ): array {
         if ($keyInput === null && $siteInput === null) {
             throw new InvalidRequestException('Explain requires either a "key" or a "site" target.');
@@ -296,7 +298,27 @@ final class Analyzer
             }
             $binding = $index->findBindingAtSite($file, $line, $byte);
             if ($binding === null) {
-                throw new InvalidRequestException(sprintf('No semantic binding found at %s:%d.', $file, $line));
+                return [
+                    'version' => 1,
+                    'ok' => true,
+                    'operation' => 'explain',
+                    'scope' => $index->snapshotInput->scope->toArray(),
+                    'snapshot' => $index->snapshotInput->snapshot,
+                    'compared_snapshot' => $comparedSnapshot,
+                    'start' => [
+                        'type' => 'site',
+                        'file' => $file,
+                        'line' => $line,
+                        'byte' => $byte,
+                    ],
+                    'paths' => [],
+                    'changed_bindings' => [],
+                    'affected_sites' => [],
+                    'findings' => [],
+                    'uncertainty' => ['site.unexplained'],
+                    'missing_edges' => [],
+                    'truncated' => false,
+                ];
             }
             $key = $binding->key;
             $start = [
