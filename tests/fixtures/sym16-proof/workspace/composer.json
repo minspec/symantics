@@ -1,0 +1,23 @@
+{
+    "name": "fixture/sym16-proof-workspace",
+    "description": "Independent consumer fixture for SYM-16 bounded uniqueness proof observations.",
+    "type": "project",
+    "license": "MIT",
+    "minimum-stability": "stable",
+    "prefer-stable": true,
+    "require": {
+        "php": ">=8.4",
+        "minspec/symantics-attributes": "^0.1",
+        "symfony/framework-bundle": "^8.2",
+        "symfony/routing": "^8.2",
+        "twig/twig": "^3.21"
+    },
+    "require-dev": {
+        "minspec/symantics-analysis": "^0.1"
+    },
+    "autoload": {
+        "psr-4": {
+            "Fixture\\Proof\\": "src/"
+        }
+    }
+}

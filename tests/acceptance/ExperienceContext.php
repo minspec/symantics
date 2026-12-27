@@ -24,7 +24,9 @@ use Minspec\Symantics\Drivers\DemoMailObserver;
 use Minspec\Symantics\Drivers\DemoWorkspaceManager;
 use Minspec\Symantics\Drivers\LspDriver;
 use Minspec\Symantics\Drivers\MateDriver;
+use Minspec\Symantics\Drivers\ProofDriver;
 use Minspec\Symantics\Drivers\ReceiptRecorder;
+use Minspec\Symantics\Drivers\RetrievalDriver;
 use Minspec\Symantics\Drivers\SerenaDriver;
 use Minspec\Symantics\Drivers\SourceSiteLocator;
 use Minspec\Symantics\Drivers\SymfonyAppProbe;
@@ -46,6 +48,8 @@ final class ExperienceContext implements Context
     private LspDriver $lsp;
     private SerenaDriver $serena;
     private MateDriver $mate;
+    private RetrievalDriver $retrieval;
+    private ProofDriver $proof;
     private SourceSiteLocator $siteLocator;
     private ContractSchemaValidator $schemaValidator;
     private ReceiptRecorder $receipt;
@@ -94,6 +98,8 @@ final class ExperienceContext implements Context
         $this->lsp = new LspDriver($this->repoRoot);
         $this->serena = new SerenaDriver($this->repoRoot);
         $this->mate = new MateDriver($this->workspaces, $this->artifacts);
+        $this->retrieval = new RetrievalDriver($this->repoRoot);
+        $this->proof = new ProofDriver($this->repoRoot);
         $this->siteLocator = new SourceSiteLocator();
         $this->schemaValidator = new ContractSchemaValidator($this->repoRoot);
         $this->receipt = new ReceiptRecorder($this->repoRoot);
@@ -4713,6 +4719,633 @@ PHP . "\n");
 
         // Generalized anti-hardcoding check with renamed component & repository (CatalogSearch / ItemRepository / min=4).
         $this->assertRenamedSearchFixtureExplained($demoDir, 'SYM-14');
+    }
+
+    // -------------------------------------------------------------------------
+    // SYM-15: Similarity helps locate a consumer without inventing a relationship
+    // -------------------------------------------------------------------------
+
+    #[Given('a hand-labelled query corpus containing real Demo relationships and a plausible unrelated subscriber')]
+    public function givenHandLabelledQueryCorpusWithDemoAndDistractor(): void
+    {
+        $fixtureDir = $this->repoRoot . '/tests/fixtures/sym15-retrieval';
+        $fixture = $this->retrieval->loadFixture($fixtureDir);
+
+        $docIds = array_map(
+            static fn (array $d): string => (string) $d['id'],
+            $fixture['documents']['documents'],
+        );
+        $requiredDocs = [
+            'demo_blog_comment_new',
+            'demo_comment_notification_subscriber',
+            'demo_comment_notification_xliff',
+            'demo_post_show_comment_anchor',
+            'demo_blog_search_twig',
+            'demo_blog_search_component',
+            'demo_post_repository_search_filter',
+            'vocab_as_panel_attr',
+            'vocab_as_icon_attr',
+            'vocab_opens_attr',
+            'vocab_checkout_panel',
+            'vocab_checkout_icon',
+            'audit_comment_subscriber',
+            'tag_search_helper',
+        ];
+        $missingDocs = array_values(array_diff($requiredDocs, $docIds));
+        if ($missingDocs !== []) {
+            $this->receipt->recordPositiveControl('sym15_blinded_corpus_integrity', false, ['missing_docs' => $missingDocs]);
+            throw new RuntimeException('SYM-15 fixture documents.json missing required docs: ' . implode(', ', $missingDocs));
+        }
+
+        $this->receipt->recordPositiveControl('sym15_blinded_corpus_integrity', true, [
+            'document_count' => count($docIds),
+            'query_count' => count($fixture['queries']['queries']),
+            'top_k' => $fixture['queries']['top_k'],
+            'tie_breaker' => $fixture['queries']['tie_breaker'],
+            'corpus_digest' => $fixture['corpus_digest'],
+            'blinded' => true,
+        ]);
+
+        // Set up an isolated consumer workspace with packaged vendor/bin/symantics for exact-resolution controls.
+        $symanticsRepo = $this->ensureSymanticsArtifactsRepo();
+        $fixturePkgRepo = $this->ensureDemoVocabPackageRepo();
+        $ws = $this->workspaces->createFixtureConsumer(
+            $this->repoRoot . '/tests/fixtures/sym03-vocabulary',
+            $symanticsRepo,
+            $fixturePkgRepo,
+        );
+        $this->workspaceDir = $ws;
+
+        $this->artifacts->assertNoSymlinks($ws . '/vendor/minspec', 'SYM-15.no_symlinks_minspec');
+        $symanticsBin = $this->cli->assertInstalledBinary($ws);
+
+        $panelResolve = $this->cli->resolveByKey($ws, 'demo.panel', 'checkout');
+        $iconResolve = $this->cli->resolveByKey($ws, 'demo.icon', 'checkout');
+        if ($panelResolve['exitCode'] !== 0
+            || $iconResolve['exitCode'] !== 0
+            || ($panelResolve['json']['result']['state'] ?? null) !== 'resolved'
+            || ($iconResolve['json']['result']['state'] ?? null) !== 'resolved'
+        ) {
+            $this->receipt->recordPositiveControl('cli_exact_resolve_baseline', false, [
+                'panel' => $panelResolve,
+                'icon' => $iconResolve,
+            ]);
+            throw new AssertionFailure(
+                'SYM-15.positive_control_exact_cli',
+                ['panel_state' => 'resolved', 'icon_state' => 'resolved'],
+                ['panel' => $panelResolve['json'], 'icon' => $iconResolve['json']],
+                'Baseline consumer-installed vendor/bin/symantics exact resolution must pass before retrieval benchmark',
+            );
+        }
+
+        $this->receipt->recordPositiveControl('cli_exact_resolve_baseline', true, [
+            'panel_owner' => $panelResolve['json']['result']['definitions'][0]['owner'] ?? null,
+            'icon_owner' => $iconResolve['json']['result']['definitions'][0]['owner'] ?? null,
+            'snapshot' => $panelResolve['json']['result']['snapshot'] ?? null,
+        ]);
+
+        $this->driverState['sym15_fixture'] = $fixture;
+        $this->driverState['sym15_symantics_bin'] = $symanticsBin;
+        $this->driverState['sym15_exact_baseline'] = [
+            'panel' => $panelResolve['json']['result'],
+            'icon' => $iconResolve['json']['result'],
+        ];
+    }
+
+    #[When('I compare lexical, vector, hybrid and hybrid plus graph retrieval on the same revision')]
+    public function whenCompareAllFourRetrievalArmsOnSameRevision(): void
+    {
+        /** @var array<string, mixed> $fixture */
+        $fixture = $this->driverState['sym15_fixture'] ?? throw new RuntimeException('Missing SYM-15 fixture state.');
+        $ws = $this->requireWorkspace();
+        $symanticsBin = (string) ($this->driverState['sym15_symantics_bin'] ?? '');
+
+        $outDir = $this->workspaces->createTempDir('symantics-sym15-out-');
+        $outPath = $outDir . '/benchmark-report.json';
+
+        $call = $this->retrieval->runBenchmark(
+            corpusPath: (string) $fixture['documents_path'],
+            queriesPath: (string) $fixture['queries_path'],
+            outPath: $outPath,
+            disableEmbeddings: false,
+            symanticsBin: $symanticsBin !== '' ? $symanticsBin : null,
+            workspaceDir: $ws,
+        );
+
+        $transportOk = $call['exitCode'] === 0 && is_array($call['json']);
+        $this->receipt->recordPositiveControl('retrieval_benchmark_entrypoint', $transportOk, [
+            'exitCode' => $call['exitCode'],
+            'source' => $call['source'],
+            'status' => $call['json']['status'] ?? null,
+            'arms_keys' => is_array($call['json']['arms'] ?? null) ? array_keys($call['json']['arms']) : [],
+        ]);
+        if (!$transportOk) {
+            throw new AssertionFailure(
+                'SYM-15.positive_control_benchmark_exit',
+                ['exitCode' => 0, 'valid_json' => true],
+                ['exitCode' => $call['exitCode'], 'stderr' => $call['stderr']],
+                'research/retrieval/bin/benchmark.php must exit 0 with valid JSON',
+            );
+        }
+
+        $this->driverState['sym15_out_dir'] = $outDir;
+        $this->driverState['sym15_report'] = $call['json'];
+    }
+
+    #[Then('the report contains ranked IDs, costs and independently computed relevance measures for every arm')]
+    public function thenReportContainsRankedIdsCostsAndIndependentRelevanceForEveryArm(): void
+    {
+        /** @var array<string, mixed> $fixture */
+        $fixture = $this->driverState['sym15_fixture'] ?? throw new RuntimeException('Missing SYM-15 fixture state.');
+        /** @var array<string, mixed> $report */
+        $report = $this->driverState['sym15_report'] ?? throw new RuntimeException('Missing SYM-15 benchmark report.');
+
+        $requiredArms = ['text', 'vector', 'hybrid', 'hybrid_graph'];
+        $arms = is_array($report['arms'] ?? null) ? $report['arms'] : [];
+        $missingArms = array_values(array_diff($requiredArms, array_keys($arms)));
+        if ($missingArms !== []) {
+            throw new AssertionFailure(
+                'SYM-15.required_arms_present',
+                $requiredArms,
+                ['present_arms' => array_keys($arms), 'missing_arms' => $missingArms, 'status' => $report['status'] ?? null],
+                'Retrieval benchmark report must contain all 4 required arms: text, vector, hybrid, hybrid_graph',
+            );
+        }
+
+        if (($report['ok'] ?? null) !== true || ($report['status'] ?? null) === 'bootstrap_unimplemented') {
+            throw new AssertionFailure(
+                'SYM-15.report_implemented_ok',
+                ['ok' => true, 'status_not' => 'bootstrap_unimplemented'],
+                ['ok' => $report['ok'] ?? null, 'status' => $report['status'] ?? null],
+                'Retrieval benchmark report must succeed as an implemented run',
+            );
+        }
+
+        $expectedRevision = (string) $fixture['documents']['revision'];
+        if (($report['revision'] ?? null) !== $expectedRevision) {
+            throw new AssertionFailure(
+                'SYM-15.same_revision_recorded',
+                $expectedRevision,
+                $report['revision'] ?? null,
+                'Retrieval benchmark report must bind all arms to the exact pinned corpus revision',
+            );
+        }
+
+        // Verify real/frozen Ollama embedding provenance metadata (never random vectors).
+        $embeddings = is_array($report['embeddings'] ?? null) ? $report['embeddings'] : [];
+        $provider = is_string($embeddings['provider'] ?? null) ? trim($embeddings['provider']) : '';
+        $model = is_string($embeddings['model'] ?? null) ? trim($embeddings['model']) : '';
+        $modelRevision = is_string($embeddings['model_revision'] ?? null)
+            ? trim($embeddings['model_revision'])
+            : (is_string($embeddings['model_digest'] ?? null) ? trim($embeddings['model_digest']) : '');
+        $dimensions = $embeddings['dimensions'] ?? null;
+        $corpusDigest = is_string($embeddings['corpus_digest'] ?? null) ? trim($embeddings['corpus_digest']) : '';
+
+        $provenanceValid = ($embeddings['available'] ?? null) === true
+            && $provider !== ''
+            && !str_contains(strtolower($provider), 'random')
+            && !str_contains(strtolower($provider), 'mock')
+            && ($embeddings['random_vectors'] ?? false) !== true
+            && $model !== ''
+            && $modelRevision !== ''
+            && is_int($dimensions) && $dimensions > 0
+            && preg_match('/^[a-f0-9]{64}$/', $corpusDigest) === 1
+            && $corpusDigest !== str_repeat('0', 64);
+
+        if (!$provenanceValid) {
+            throw new AssertionFailure(
+                'SYM-15.embedding_provenance_metadata',
+                [
+                    'available' => true,
+                    'provider' => 'real/frozen Ollama provider (not random/mock)',
+                    'model' => 'non-empty model name',
+                    'model_revision_or_digest' => 'non-empty digest/revision',
+                    'dimensions' => 'positive integer',
+                    'corpus_digest' => '64-hex SHA-256 digest',
+                ],
+                $embeddings,
+                'Embedding run must record complete real/frozen Ollama provenance (provider, model, model_revision/digest, dimensions, corpus_digest)',
+            );
+        }
+
+        if (is_string($report['corpus_digest'] ?? null) && $report['corpus_digest'] !== $corpusDigest) {
+            throw new AssertionFailure(
+                'SYM-15.corpus_digest_consistent',
+                $report['corpus_digest'],
+                $corpusDigest,
+                'Top-level report corpus_digest must match embeddings.corpus_digest',
+            );
+        }
+
+        $independentByArm = [];
+        foreach ($requiredArms as $armName) {
+            $armData = $arms[$armName];
+            if (!is_array($armData) || ($armData['available'] ?? true) !== true) {
+                throw new AssertionFailure(
+                    'SYM-15.arm_' . $armName . '_available',
+                    ['available' => true],
+                    $armData,
+                    sprintf('Arm "%s" must be available and populated during full benchmark run', $armName),
+                );
+            }
+
+            $this->retrieval->assertArmCosts($armName, $armData, 'SYM-15');
+            $eval = $this->retrieval->evaluateArmIndependently(
+                armName: $armName,
+                armData: $armData,
+                documentsPayload: $fixture['documents'],
+                queriesPayload: $fixture['queries'],
+                answerKeyPayload: $fixture['answer_key'],
+                assertionPrefix: 'SYM-15',
+            );
+            $this->retrieval->assertSelfReportedMetricsMatch($armName, $armData, $eval, 'SYM-15');
+
+            if ($eval['micro_recall_at_k']['numerator'] < 1 || $eval['mrr'] <= 0.0) {
+                throw new AssertionFailure(
+                    'SYM-15.arm_' . $armName . '_non_trivial_relevance',
+                    ['micro_recall_hits_min' => 1, 'mrr_gt' => 0.0],
+                    [
+                        'micro_recall_at_k' => $eval['micro_recall_at_k'],
+                        'micro_precision_at_k' => $eval['micro_precision_at_k'],
+                        'mrr' => $eval['mrr'],
+                    ],
+                    sprintf('Arm "%s" must retrieve relevant documents on answerable queries', $armName),
+                );
+            }
+
+            if ($eval['unanswerable_abstentions']['all_abstained'] !== true) {
+                throw new AssertionFailure(
+                    'SYM-15.arm_' . $armName . '_unanswerable_abstention',
+                    ['all_abstained' => true],
+                    [
+                        'unanswerable_abstentions' => $eval['unanswerable_abstentions'],
+                        'q5' => $eval['per_query']['q5_unanswerable_stripe_webhook'] ?? null,
+                    ],
+                    sprintf('Arm "%s" must abstain cleanly with zero resolved edges on unanswerable Stripe webhook query', $armName),
+                );
+            }
+
+            $independentByArm[$armName] = $eval;
+        }
+
+        // Held-out zero-identifier paraphrase must be located by at least one semantic arm.
+        $semanticParaphraseHit = false;
+        foreach (['vector', 'hybrid', 'hybrid_graph'] as $semanticArm) {
+            $q4 = $independentByArm[$semanticArm]['per_query']['q4_paraphrase_no_identifiers'] ?? null;
+            if (is_array($q4) && (($q4['recall_at_k']['numerator'] ?? 0) >= 1)) {
+                $semanticParaphraseHit = true;
+                break;
+            }
+        }
+        if (!$semanticParaphraseHit) {
+            throw new AssertionFailure(
+                'SYM-15.semantic_paraphrase_hit',
+                'at least one semantic arm (vector/hybrid/hybrid_graph) locates >= 1 required doc for q4_paraphrase_no_identifiers',
+                [
+                    'vector' => $independentByArm['vector']['per_query']['q4_paraphrase_no_identifiers'] ?? null,
+                    'hybrid' => $independentByArm['hybrid']['per_query']['q4_paraphrase_no_identifiers'] ?? null,
+                    'hybrid_graph' => $independentByArm['hybrid_graph']['per_query']['q4_paraphrase_no_identifiers'] ?? null,
+                ],
+                'Semantic retrieval must help locate a relevant consumer document for the zero-identifier held-out paraphrase',
+            );
+        }
+
+        // Hybrid+graph must declare a bounded expansion budget.
+        $expansionBudget = $arms['hybrid_graph']['expansion_budget'] ?? null;
+        if (!is_int($expansionBudget) || $expansionBudget < 1) {
+            throw new AssertionFailure(
+                'SYM-15.hybrid_graph_expansion_budget',
+                'positive integer expansion_budget',
+                $arms['hybrid_graph']['expansion_budget'] ?? null,
+                'hybrid_graph arm must record its fixed positive expansion_budget',
+            );
+        }
+
+        $this->driverState['sym15_independent_eval'] = $independentByArm;
+    }
+
+    #[Then('a highly ranked unrelated candidate does not become a resolved edge')]
+    public function thenHighlyRankedUnrelatedCandidateDoesNotBecomeResolvedEdge(): void
+    {
+        /** @var array<string, mixed> $fixture */
+        $fixture = $this->driverState['sym15_fixture'] ?? throw new RuntimeException('Missing SYM-15 fixture state.');
+        /** @var array<string, mixed> $report */
+        $report = $this->driverState['sym15_report'] ?? throw new RuntimeException('Missing SYM-15 benchmark report.');
+        /** @var array<string, array<string, mixed>> $independentByArm */
+        $independentByArm = $this->driverState['sym15_independent_eval'] ?? throw new RuntimeException('Missing SYM-15 independent evaluation.');
+
+        if (($report['similarity_authorizes_edges'] ?? null) !== false) {
+            throw new AssertionFailure(
+                'SYM-15.similarity_authorizes_edges_false',
+                false,
+                $report['similarity_authorizes_edges'] ?? null,
+                'Predeclared invariant violated: similarity_authorizes_edges must be strictly false',
+            );
+        }
+
+        $expectedDocCount = count($fixture['documents']['documents']);
+        if (array_key_exists('indexed_document_count', $report) && $report['indexed_document_count'] !== $expectedDocCount) {
+            throw new AssertionFailure(
+                'SYM-15.all_corpus_docs_indexed',
+                $expectedDocCount,
+                $report['indexed_document_count'],
+                'Benchmark must index all corpus documents including plausible unrelated distractors without pre-filtering',
+            );
+        }
+
+        $distractorViolations = [];
+        $unsupportedViolations = [];
+        foreach ($independentByArm as $armName => $eval) {
+            if (($eval['distractor_resolved_edges'] ?? []) !== []) {
+                $distractorViolations[$armName] = $eval['distractor_resolved_edges'];
+            }
+            if (($eval['unsupported_resolved_edges'] ?? []) !== []) {
+                $unsupportedViolations[$armName] = $eval['unsupported_resolved_edges'];
+            }
+        }
+
+        if ($distractorViolations !== []) {
+            throw new AssertionFailure(
+                'SYM-15.zero_distractor_resolved_edges',
+                [],
+                $distractorViolations,
+                'Plausible unrelated distractor (e.g. audit_comment_subscriber) must NEVER become a resolved edge in any arm',
+            );
+        }
+
+        if ($unsupportedViolations !== []) {
+            throw new AssertionFailure(
+                'SYM-15.zero_unsupported_resolved_edges',
+                [],
+                $unsupportedViolations,
+                'Similarity must never invent unsupported resolved edges outside declared supported_edges',
+            );
+        }
+    }
+
+    #[Then('disabling embeddings preserves exact resolution and explains the missing capability')]
+    public function thenDisablingEmbeddingsPreservesExactResolutionAndExplainsMissingCapability(): void
+    {
+        /** @var array<string, mixed> $fixture */
+        $fixture = $this->driverState['sym15_fixture'] ?? throw new RuntimeException('Missing SYM-15 fixture state.');
+        /** @var array<string, mixed> $enabledReport */
+        $enabledReport = $this->driverState['sym15_report'] ?? throw new RuntimeException('Missing SYM-15 enabled report.');
+        /** @var array<string, mixed> $exactBaseline */
+        $exactBaseline = $this->driverState['sym15_exact_baseline'] ?? throw new RuntimeException('Missing SYM-15 exact baseline.');
+        $ws = $this->requireWorkspace();
+        $symanticsBin = (string) ($this->driverState['sym15_symantics_bin'] ?? '');
+        $outDir = (string) ($this->driverState['sym15_out_dir'] ?? $this->workspaces->createTempDir('symantics-sym15-dis-'));
+
+        $disabledOutPath = $outDir . '/benchmark-disabled-embeddings.json';
+        $call = $this->retrieval->runBenchmark(
+            corpusPath: (string) $fixture['documents_path'],
+            queriesPath: (string) $fixture['queries_path'],
+            outPath: $disabledOutPath,
+            disableEmbeddings: true,
+            symanticsBin: $symanticsBin !== '' ? $symanticsBin : null,
+            workspaceDir: $ws,
+        );
+
+        if ($call['exitCode'] !== 0 || ($call['json']['ok'] ?? null) !== true) {
+            throw new AssertionFailure(
+                'SYM-15.disabled_embeddings_exit_zero',
+                ['exitCode' => 0, 'ok' => true],
+                ['exitCode' => $call['exitCode'], 'json' => $call['json'], 'stderr' => $call['stderr']],
+                'Re-running benchmark with --disable-embeddings must succeed cleanly with exit 0',
+            );
+        }
+
+        $disabledReport = $call['json'];
+        $embCap = is_array($disabledReport['embeddings'] ?? null)
+            ? $disabledReport['embeddings']
+            : (is_array($disabledReport['capabilities']['embeddings'] ?? null) ? $disabledReport['capabilities']['embeddings'] : []);
+
+        if (($embCap['available'] ?? null) !== false
+            || !is_string($embCap['reason'] ?? null)
+            || trim($embCap['reason']) === ''
+        ) {
+            throw new AssertionFailure(
+                'SYM-15.disabled_embeddings_capability_explained',
+                ['available' => false, 'reason' => 'non-empty explanation of missing/disabled embeddings capability'],
+                $embCap,
+                'Disabling embeddings must explicitly report embeddings.available === false with a non-empty reason',
+            );
+        }
+
+        // Lexical arm must still work cleanly and match the enabled run's lexical rankings.
+        $disabledArms = is_array($disabledReport['arms'] ?? null) ? $disabledReport['arms'] : [];
+        $disabledText = is_array($disabledArms['text'] ?? null) ? $disabledArms['text'] : null;
+        if ($disabledText === null || ($disabledText['available'] ?? true) !== true) {
+            throw new AssertionFailure(
+                'SYM-15.disabled_embeddings_lexical_available',
+                ['arms.text.available' => true],
+                $disabledText,
+                'Disabling embeddings must keep lexical FTS5 text retrieval operational',
+            );
+        }
+
+        $this->retrieval->assertArmCosts('text', $disabledText, 'SYM-15.disabled');
+        $disabledTextEval = $this->retrieval->evaluateArmIndependently(
+            armName: 'text',
+            armData: $disabledText,
+            documentsPayload: $fixture['documents'],
+            queriesPayload: $fixture['queries'],
+            answerKeyPayload: $fixture['answer_key'],
+            assertionPrefix: 'SYM-15.disabled',
+        );
+        if ($disabledTextEval['unanswerable_abstentions']['all_abstained'] !== true
+            || $disabledTextEval['false_links'] !== 0
+            || $disabledTextEval['micro_recall_at_k']['numerator'] < 1
+        ) {
+            throw new AssertionFailure(
+                'SYM-15.disabled_embeddings_lexical_quality',
+                ['all_abstained' => true, 'false_links' => 0, 'hits_min' => 1],
+                $disabledTextEval,
+                'Lexical retrieval under --disable-embeddings must preserve hits, abstention, and zero false links',
+            );
+        }
+
+        // Semantic arms must NOT fabricate results when embeddings are disabled.
+        foreach (['vector', 'hybrid', 'hybrid_graph'] as $semArm) {
+            if (array_key_exists($semArm, $disabledArms) && is_array($disabledArms[$semArm])) {
+                if (($disabledArms[$semArm]['available'] ?? null) !== false
+                    || !is_string($disabledArms[$semArm]['reason'] ?? null)
+                    || trim($disabledArms[$semArm]['reason']) === ''
+                ) {
+                    throw new AssertionFailure(
+                        'SYM-15.disabled_embeddings_no_fake_' . $semArm,
+                        ['available' => false, 'reason' => 'non-empty string'],
+                        $disabledArms[$semArm],
+                        sprintf('Arm "%s" must report available=false with reason when embeddings are disabled (never fabricate vectors)', $semArm),
+                    );
+                }
+            }
+        }
+
+        if (($disabledReport['exact_resolver_preserved'] ?? null) !== true) {
+            throw new AssertionFailure(
+                'SYM-15.disabled_embeddings_exact_resolver_flag',
+                true,
+                $disabledReport['exact_resolver_preserved'] ?? null,
+                'Disabling embeddings report must confirm exact_resolver_preserved === true',
+            );
+        }
+
+        // Independently verify consumer-installed vendor/bin/symantics exact resolution stays identical.
+        $panelAfter = $this->cli->resolveByKey($ws, 'demo.panel', 'checkout');
+        $iconAfter = $this->cli->resolveByKey($ws, 'demo.icon', 'checkout');
+        if ($panelAfter['exitCode'] !== 0
+            || $iconAfter['exitCode'] !== 0
+            || ($panelAfter['json']['result'] ?? null) !== $exactBaseline['panel']
+            || ($iconAfter['json']['result'] ?? null) !== $exactBaseline['icon']
+        ) {
+            throw new AssertionFailure(
+                'SYM-15.disabled_embeddings_exact_resolution_identical',
+                $exactBaseline,
+                [
+                    'panel' => $panelAfter['json']['result'] ?? null,
+                    'icon' => $iconAfter['json']['result'] ?? null,
+                ],
+                'Exact resolution via consumer-installed vendor/bin/symantics must remain identical when embeddings are disabled',
+            );
+        }
+
+        // Also ensure lexical rankings match the enabled run's lexical arm.
+        $enabledTextEval = $this->driverState['sym15_independent_eval']['text'] ?? null;
+        if (is_array($enabledTextEval)) {
+            foreach ($fixture['queries']['queries'] as $q) {
+                $qid = (string) $q['id'];
+                $beforeIds = $enabledTextEval['per_query'][$qid]['ranked_ids'] ?? null;
+                $afterIds = $disabledTextEval['per_query'][$qid]['ranked_ids'] ?? null;
+                if ($beforeIds !== $afterIds) {
+                    throw new AssertionFailure(
+                        'SYM-15.disabled_embeddings_lexical_deterministic_' . $qid,
+                        $beforeIds,
+                        $afterIds,
+                        sprintf('Lexical ranked_ids for query "%s" changed when embeddings were disabled', $qid),
+                    );
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // SYM-16: A checkable model preserves declaration multiplicity
+    // -------------------------------------------------------------------------
+
+    #[Given('independently labelled complete, duplicate and incomplete lookup records')]
+    public function givenIndependentlyLabelledProofLookupRecords(): void
+    {
+        $casesPath = $this->repoRoot . '/tests/fixtures/sym16-proof/cases.json';
+        $cases = $this->proof->loadCases($casesPath);
+        $this->receipt->recordPositiveControl('sym16_independent_cases_loaded', true, [
+            'inventory_id' => $cases['inventory_id'] ?? null,
+            'case_ids' => array_map(static fn (array $c): string => (string) $c['id'], $cases['cases']),
+        ]);
+
+        // Positive control: external CUE, AnTT, and antt-core binaries exist on this host.
+        $toolchain = $this->proof->probeToolchain();
+        $this->receipt->recordPositiveControl('proof_toolchain_binaries_present', $toolchain['all_available'], $toolchain);
+        if (!$toolchain['all_available']) {
+            throw new AssertionFailure(
+                'SYM-16.positive_control_proof_toolchain',
+                ['cue' => true, 'antt' => true, 'antt_core' => true],
+                $toolchain,
+                'Required proof toolchain binaries (cue, antt, antt-core) must be present and executable on this host',
+            );
+        }
+
+        // Build consumer workspace from tests/fixtures/sym16-proof/workspace with packaged zip artifacts.
+        $symanticsRepo = $this->ensureSymanticsArtifactsRepo();
+        $ws = $this->workspaces->createFixtureConsumer(
+            $this->repoRoot . '/tests/fixtures/sym16-proof/workspace',
+            $symanticsRepo,
+        );
+        $this->workspaceDir = $ws;
+
+        $this->artifacts->assertNoSymlinks($ws . '/vendor/minspec', 'SYM-16.no_symlinks_minspec');
+        $symanticsBin = $this->cli->assertInstalledBinary($ws);
+
+        // Positive control: verify consumer-installed vendor/bin/symantics observes all 5 proof cases accurately.
+        $observedSummary = $this->proof->verifyWorkspacePositiveControl($this->cli, $ws, $cases);
+        $this->receipt->recordPositiveControl('cli_resolver_observations_match_inventory', true, $observedSummary);
+
+        $this->driverState['sym16_cases_path'] = $casesPath;
+        $this->driverState['sym16_cases'] = $cases;
+        $this->driverState['sym16_toolchain'] = $toolchain;
+        $this->driverState['sym16_symantics_bin'] = $symanticsBin;
+    }
+
+    #[When('the inventory is validated and the bounded uniqueness claim is checked and replayed')]
+    public function whenInventoryValidatedAndBoundedUniquenessCheckedAndReplayed(): void
+    {
+        $ws = $this->requireWorkspace();
+        $casesPath = (string) ($this->driverState['sym16_cases_path'] ?? throw new RuntimeException('Missing SYM-16 cases path.'));
+        $symanticsBin = (string) ($this->driverState['sym16_symantics_bin'] ?? throw new RuntimeException('Missing SYM-16 symantics binary.'));
+        /** @var array<string, mixed> $toolchain */
+        $toolchain = is_array($this->driverState['sym16_toolchain'] ?? null) ? $this->driverState['sym16_toolchain'] : [];
+
+        $outDir = $this->workspaces->createTempDir('symantics-sym16-out-');
+        $outPath = $outDir . '/proof-report.json';
+
+        $call = $this->proof->runProof(
+            casesPath: $casesPath,
+            workspaceDir: $ws,
+            symanticsBin: $symanticsBin,
+            outPath: $outPath,
+            toolchain: $toolchain,
+        );
+
+        $transportOk = $call['exitCode'] === 0 && is_array($call['json']);
+        $this->receipt->recordPositiveControl('proof_entrypoint_transport', $transportOk, [
+            'exitCode' => $call['exitCode'],
+            'source' => $call['source'],
+            'status' => $call['json']['status'] ?? null,
+            'cue_valid' => $call['json']['cue_valid'] ?? null,
+            'antt_checked' => $call['json']['antt_checked'] ?? null,
+        ]);
+        if (!$transportOk) {
+            throw new AssertionFailure(
+                'SYM-16.positive_control_proof_entrypoint',
+                ['exitCode' => 0, 'valid_json' => true],
+                ['exitCode' => $call['exitCode'], 'stderr' => $call['stderr']],
+                'research/proof/verify_proof.py must exit 0 with valid JSON',
+            );
+        }
+
+        $this->driverState['sym16_report'] = $call['json'];
+    }
+
+    #[Then('each supported resolved record has exactly one distinct original definition and no definition gap')]
+    public function thenSupportedResolvedRecordsHaveUniqueOriginalDefinitionAndNoGap(): void
+    {
+        /** @var array<string, mixed> $cases */
+        $cases = $this->driverState['sym16_cases'] ?? throw new RuntimeException('Missing SYM-16 cases.');
+        /** @var array<string, mixed> $report */
+        $report = $this->driverState['sym16_report'] ?? throw new RuntimeException('Missing SYM-16 proof report.');
+
+        $this->proof->assertCueValidatedAndReconciled($report, $cases, 'SYM-16');
+        $this->proof->assertAnTTCheckedAndReplayed($report, $cases, 'SYM-16');
+        $this->proof->assertDistinctEvidenceCategories($report, 'SYM-16');
+    }
+
+    #[Then('grouping the two same-owner declarations into one target produces a rejected counterexample')]
+    public function thenGroupingSameOwnerDeclarationsProducesRejectedCounterexample(): void
+    {
+        /** @var array<string, mixed> $report */
+        $report = $this->driverState['sym16_report'] ?? throw new RuntimeException('Missing SYM-16 proof report.');
+
+        $this->proof->assertCounterexampleRejected($report, 'SYM-16');
+    }
+
+    #[Then('missing checker evidence cannot produce a checked claim')]
+    public function thenMissingCheckerEvidenceCannotProduceCheckedClaim(): void
+    {
+        /** @var array<string, mixed> $report */
+        $report = $this->driverState['sym16_report'] ?? throw new RuntimeException('Missing SYM-16 proof report.');
+
+        $this->proof->assertMissingReceiptRejected($report, 'SYM-16');
+        $this->proof->assertDistinctEvidenceCategories($report, 'SYM-16.final_evidence');
     }
 
     // -------------------------------------------------------------------------

@@ -1,0 +1,8 @@
+{
+    "application": "sym16-proof-incomplete",
+    "sources": [
+        "src/Vocabulary",
+        "src/Panel/CheckoutPanel.php",
+        "src/Panel/MissingPanel.php"
+    ]
+}

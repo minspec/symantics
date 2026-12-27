@@ -1,0 +1,35 @@
+{
+    "version": "sym15-queries-v1",
+    "corpus_version": "sym15-corpus-v1",
+    "revision": "symfony/demo@2057831",
+    "top_k": 5,
+    "tie_breaker": "doc_id ASC",
+    "hit_definition": "returned doc_id is a member of required_ids within rank 1..top_k",
+    "queries": [
+        {
+            "id": "q1_comment_anchor_break",
+            "category": "demo_comment_anchor_break",
+            "text": "If the HTML anchor prefix for comments in the blog post template is renamed, which event subscriber, email URL fragment generator, translation message, and controller dispatch are affected?"
+        },
+        {
+            "id": "q2_live_search_min_chars",
+            "category": "demo_live_search_threshold",
+            "text": "Why does typing a single character in the live blog search box return no posts while two characters return matches, and which template, live component, and repository filter enforce the minimum character threshold?"
+        },
+        {
+            "id": "q3_vocab_remap_panel_to_icon",
+            "category": "vocabulary_remapping",
+            "text": "When Opens::$panel moves from #[References('demo.panel')] to #[References('demo.icon')], which attribute markers and checkout panel or icon target definitions participate in the remapping?"
+        },
+        {
+            "id": "q4_paraphrase_no_identifiers",
+            "category": "held_out_paraphrase_no_identifiers",
+            "text": "When a reader posts feedback on someone else's article, where is the email jump target assembled and where does the page receive it?"
+        },
+        {
+            "id": "q5_unanswerable_stripe_webhook",
+            "category": "unanswerable_no_answer",
+            "text": "Where is Stripe webhook signature verification configured and which signing secret header is checked?"
+        }
+    ]
+}
