@@ -6,7 +6,9 @@ namespace Minspec\Symantics\Analysis\Application;
 
 use Minspec\Symantics\Analysis\Domain\SnapshotFacts;
 use Minspec\Symantics\Analysis\Extraction\CarrierDefinition;
+use Minspec\Symantics\Analysis\Extraction\ParsedPhpFile;
 use Minspec\Symantics\Analysis\Extraction\SiteBinding;
+use Minspec\Symantics\Analysis\Extraction\XliffTranslationUnit;
 use Minspec\Symantics\Analysis\Snapshot\SnapshotInput;
 
 final readonly class SourceIndex
@@ -16,6 +18,8 @@ final readonly class SourceIndex
      * @param list<CarrierDefinition> $carriers
      * @param list<array<string, mixed>> $diagnostics
      * @param list<array<string, mixed>> $unavailableInputs
+     * @param array<string, ParsedPhpFile> $parsedPhpFiles
+     * @param list<XliffTranslationUnit> $translationUnits
      */
     public function __construct(
         public SnapshotInput $snapshotInput,
@@ -24,6 +28,8 @@ final readonly class SourceIndex
         public array $carriers,
         public array $diagnostics,
         public array $unavailableInputs,
+        public array $parsedPhpFiles = [],
+        public array $translationUnits = [],
     ) {
     }
 

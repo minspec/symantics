@@ -16,10 +16,12 @@ use Minspec\Symantics\Analysis\Domain\SemanticKey;
 use Minspec\Symantics\Analysis\Domain\Site;
 use Minspec\Symantics\Analysis\Domain\SnapshotFacts;
 use Minspec\Symantics\Analysis\Extraction\CarrierDefinition;
+use Minspec\Symantics\Analysis\Extraction\CrossLanguageFlowExtractor;
 use Minspec\Symantics\Analysis\Extraction\PhpAstParser;
 use Minspec\Symantics\Analysis\Extraction\PhpAttributeExtractor;
 use Minspec\Symantics\Analysis\Extraction\SymfonyRouteExtractor;
 use Minspec\Symantics\Analysis\Extraction\TwigTemplateExtractor;
+use Minspec\Symantics\Analysis\Extraction\XliffTranslationExtractor;
 use Minspec\Symantics\Analysis\Snapshot\SnapshotBuilder;
 
 /**
@@ -37,6 +39,8 @@ final class Analyzer
         private readonly PhpAttributeExtractor $attributeExtractor = new PhpAttributeExtractor(),
         private readonly SymfonyRouteExtractor $routeExtractor = new SymfonyRouteExtractor(),
         private readonly TwigTemplateExtractor $twigExtractor = new TwigTemplateExtractor(),
+        private readonly XliffTranslationExtractor $xliffExtractor = new XliffTranslationExtractor(),
+        private readonly CrossLanguageFlowExtractor $flowExtractor = new CrossLanguageFlowExtractor(),
     ) {
     }
 
@@ -67,6 +71,7 @@ final class Analyzer
                 'reason' => $config->providers['symfony_routes'] ? null : 'Disabled in configuration',
             ],
             'twig' => TwigTemplateExtractor::providerStatus($config->providers['twig']),
+            'xliff' => XliffTranslationExtractor::providerStatus(),
             'runtime' => [
                 'available' => false,
                 'version' => null,
@@ -131,6 +136,9 @@ final class Analyzer
         array_push($diagnostics, ...$twigRes->diagnostics);
         array_push($unavailableInputs, ...$twigRes->unavailableInputs);
 
+        $xliffRes = $this->xliffExtractor->extract($snapshotInput);
+        array_push($diagnostics, ...$xliffRes['diagnostics']);
+
         $declaredDomains = array_values(array_unique($domains));
         sort($declaredDomains, SORT_STRING);
 
@@ -150,6 +158,8 @@ final class Analyzer
             carriers: $carriers,
             diagnostics: $diagnostics,
             unavailableInputs: $unavailableInputs,
+            parsedPhpFiles: $parsedPhpFiles,
+            translationUnits: $xliffRes['units'],
         );
     }
 
@@ -298,6 +308,26 @@ final class Analyzer
             }
             $binding = $index->findBindingAtSite($file, $line, $byte);
             if ($binding === null) {
+                $flow = $this->flowExtractor->explainSite($index, $file, $line, $byte, $observation);
+                if ($flow !== null) {
+                    return [
+                        'version' => 1,
+                        'ok' => true,
+                        'operation' => 'explain',
+                        'scope' => $index->snapshotInput->scope->toArray(),
+                        'snapshot' => $index->snapshotInput->snapshot,
+                        'compared_snapshot' => $comparedSnapshot,
+                        'start' => $flow['start'],
+                        'paths' => $flow['paths'],
+                        'changed_bindings' => $flow['changed_bindings'],
+                        'affected_sites' => $flow['affected_sites'],
+                        'findings' => $flow['findings'],
+                        'uncertainty' => $flow['uncertainty'],
+                        'missing_edges' => $flow['missing_edges'],
+                        'truncated' => $flow['truncated'],
+                    ];
+                }
+
                 return [
                     'version' => 1,
                     'ok' => true,
