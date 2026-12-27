@@ -19,6 +19,9 @@ use Minspec\Symantics\Drivers\ArtifactRepositoryBuilder;
 use Minspec\Symantics\Drivers\AssertionFailure;
 use Minspec\Symantics\Drivers\CliDriver;
 use Minspec\Symantics\Drivers\ContractSchemaValidator;
+use Minspec\Symantics\Drivers\DemoBrowserDriver;
+use Minspec\Symantics\Drivers\DemoMailObserver;
+use Minspec\Symantics\Drivers\DemoWorkspaceManager;
 use Minspec\Symantics\Drivers\LspDriver;
 use Minspec\Symantics\Drivers\MateDriver;
 use Minspec\Symantics\Drivers\ReceiptRecorder;
@@ -35,6 +38,9 @@ final class ExperienceContext implements Context
     private string $repoRoot;
     private WorkspaceManager $workspaces;
     private ArtifactRepositoryBuilder $artifacts;
+    private DemoWorkspaceManager $demoWorkspaces;
+    private DemoMailObserver $demoMail;
+    private DemoBrowserDriver $demoBrowser;
     private SymfonyAppProbe $appProbe;
     private CliDriver $cli;
     private LspDriver $lsp;
@@ -80,6 +86,9 @@ final class ExperienceContext implements Context
 
         $this->workspaces = new WorkspaceManager();
         $this->artifacts = new ArtifactRepositoryBuilder($this->repoRoot);
+        $this->demoWorkspaces = new DemoWorkspaceManager($this->workspaces, $this->artifacts);
+        $this->demoMail = new DemoMailObserver();
+        $this->demoBrowser = new DemoBrowserDriver($this->repoRoot, $this->workspaces, $this->demoWorkspaces);
         $this->appProbe = new SymfonyAppProbe($this->workspaces);
         $this->cli = new CliDriver($this->repoRoot);
         $this->lsp = new LspDriver($this->repoRoot);
@@ -133,6 +142,7 @@ final class ExperienceContext implements Context
         $this->recordedSites = [];
         $this->observedSnapshots = [];
         $this->driverState = [];
+        $this->demoWorkspaces->resetBackups();
 
         $this->receipt->start($this->scenarioId, $this->driver);
     }
@@ -164,6 +174,7 @@ final class ExperienceContext implements Context
                 $this->lsp->close();
             }
             $this->serena->close();
+            $this->demoBrowser->close();
             $this->workspaces->cleanup();
         }
     }
@@ -3935,8 +3946,1511 @@ PHP . "\n");
     }
 
     // -------------------------------------------------------------------------
+    // SYM-11: A notification reaches the exact comment
+    // -------------------------------------------------------------------------
+
+    #[Given('the pinned Symfony Demo in English with a local test mail transport')]
+    public function givenPinnedSymfonyDemoWithLocalTestMailTransport(): void
+    {
+        $this->prepareIsolatedDemoWorkspace('SYM-11');
+    }
+
+    #[When('a signed-in reader comments on a different author\'s post')]
+    public function whenSignedInReaderCommentsOnDifferentAuthorsPost(): void
+    {
+        $demoDir = $this->requireWorkspace();
+        $this->driverState['mail_observation'] = $this->demoMail->observeCommentNotification($demoDir);
+    }
+
+    #[Then('a single notification to that author links to exactly the new comment\'s row')]
+    public function thenSingleNotificationLinksToExactNewCommentRow(): void
+    {
+        /** @var array<string, mixed> $obs */
+        $obs = $this->driverState['mail_observation'] ?? [];
+        $this->assertCleanNotificationObservation($obs, 'SYM-11');
+        $this->receipt->recordPositiveControl('demo_mail_and_dom_notification', true, [
+            'status_code' => $obs['status_code'],
+            'post_slug' => $obs['post_slug'],
+            'post_author_email' => $obs['post_author_email'],
+            'email_count' => $obs['email_count'],
+            'email_to' => $obs['email_to'],
+            'email_fragment' => $obs['email_fragment'],
+            'anchor_matches_comment_row' => $obs['anchor_matches_comment_row'],
+            'rendered_anchors_in_row' => $obs['rendered_anchors_in_row'],
+        ]);
+    }
+
+    #[Then('Symantics explains the dispatch, subscriber, URL, translation and Twig target with source sites')]
+    public function thenSymanticsExplainsNotificationChainWithSourceSites(): void
+    {
+        $demoDir = $this->requireWorkspace();
+        /** @var array<string, mixed> $obs */
+        $obs = $this->driverState['mail_observation'] ?? [];
+        $sites = $this->locateDemoNotificationSites($demoDir, 'comment_');
+        $record = DemoMailObserver::buildSymanticsObservationRecord($obs);
+
+        $call = $this->cli->explainBySite(
+            workspaceDir: $demoDir,
+            file: 'templates/blog/post_show.html.twig',
+            line: $sites['twig_anchor']['line'],
+            observation: $record,
+        );
+        if ($call['exitCode'] !== 0) {
+            throw new AssertionFailure(
+                'SYM-11.explain_exit_code',
+                0,
+                ['exitCode' => $call['exitCode'], 'stderr' => $call['stderr'], 'json' => $call['json']],
+                'vendor/bin/symantics explain must exit 0 on pinned Demo Twig anchor',
+            );
+        }
+
+        $explain = $call['json'];
+        $this->schemaValidator->assertExplainEnvelope($explain, 'SYM-11.explain_envelope_schema');
+        $this->driverState['sym11_explain'] = $explain;
+        $this->driverState['sym11_sites'] = $sites;
+
+        $this->assertNotificationChainExplained(
+            explain: $explain,
+            expectedNodes: [
+                'event_dispatch' => ['file' => 'src/Controller/BlogController.php', 'min' => $sites['dispatch']['line'], 'max' => $sites['dispatch']['line']],
+                'subscriber' => ['file' => 'src/EventSubscriber/CommentNotificationSubscriber.php', 'min' => $sites['subscriber_map']['line'], 'max' => $sites['subscriber_handler']['line']],
+                'url_fragment' => ['file' => 'src/EventSubscriber/CommentNotificationSubscriber.php', 'min' => $sites['url_generate']['line'], 'max' => $sites['url_fragment']['line']],
+                'translation' => ['file' => 'translations/messages+intl-icu.en.xlf', 'min' => $sites['xliff_unit']['line'], 'max' => $sites['xliff_link']['line']],
+                'post_route' => ['file' => 'src/Controller/BlogController.php', 'min' => $sites['route_def']['line'], 'max' => $sites['route_def']['line']],
+                'twig_anchor' => ['file' => 'templates/blog/post_show.html.twig', 'min' => $sites['twig_anchor']['line'], 'max' => $sites['twig_anchor']['line']],
+            ],
+            expectedPrefix: 'comment_',
+            assertionPrefix: 'SYM-11',
+        );
+
+        // Generalized anti-hardcoding verification with renamed prefix ("note_") and unrelated lookalike ("tag_").
+        $this->assertRenamedFragmentFixtureExplained($demoDir, 'SYM-11');
+    }
+
+    #[Then('it distinguishes the registered subscriber from observed execution')]
+    public function thenItDistinguishesRegisteredSubscriberFromObservedExecution(): void
+    {
+        $demoDir = $this->requireWorkspace();
+        /** @var array<string, mixed> $observedExplain */
+        $observedExplain = $this->driverState['sym11_explain'] ?? [];
+        /** @var array<string, array<string, mixed>> $sites */
+        $sites = $this->driverState['sym11_sites'] ?? $this->locateDemoNotificationSites($demoDir, 'comment_');
+
+        if (!$this->explainContainsSourceRegistration($observedExplain)) {
+            throw new AssertionFailure(
+                'SYM-11.distinguishes_source_registration',
+                ['registration' => 'source', 'or_provenance' => 'static_source'],
+                ['paths' => $observedExplain['paths'] ?? [], 'findings' => $observedExplain['findings'] ?? []],
+                'Symantics explain must explicitly identify static source registration for the subscriber',
+            );
+        }
+
+        if (!$this->explainContainsObservedExecution($observedExplain)) {
+            throw new AssertionFailure(
+                'SYM-11.distinguishes_observed_execution',
+                ['observed_execution' => true, 'or_provenance' => 'runtime_observation'],
+                ['paths' => $observedExplain['paths'] ?? [], 'findings' => $observedExplain['findings'] ?? []],
+                'Symantics explain must explicitly distinguish runtime observed execution when request observation is provided',
+            );
+        }
+
+        // Negative control: querying the exact same anchor WITHOUT an observation record must NOT claim observed execution.
+        $staticCall = $this->cli->explainBySite(
+            workspaceDir: $demoDir,
+            file: 'templates/blog/post_show.html.twig',
+            line: (int) $sites['twig_anchor']['line'],
+        );
+        if ($staticCall['exitCode'] !== 0) {
+            throw new AssertionFailure('SYM-11.static_only_explain_exit', 0, $staticCall['exitCode'], 'Static-only explain must exit 0');
+        }
+        $staticExplain = $staticCall['json'];
+        $this->schemaValidator->assertExplainEnvelope($staticExplain, 'SYM-11.static_only_explain_schema');
+
+        if (!$this->explainContainsSourceRegistration($staticExplain)) {
+            throw new AssertionFailure(
+                'SYM-11.static_only_keeps_source_registration',
+                ['registration' => 'source', 'or_provenance' => 'static_source'],
+                ['paths' => $staticExplain['paths'] ?? [], 'findings' => $staticExplain['findings'] ?? []],
+                'Static-only explain without runtime observation must still report static source registration',
+            );
+        }
+        if ($this->explainContainsObservedExecution($staticExplain)) {
+            throw new AssertionFailure(
+                'SYM-11.static_only_must_not_claim_observed_execution',
+                ['observed_execution' => false, 'no_runtime_observation_provenance' => true],
+                ['paths' => $staticExplain['paths'] ?? [], 'findings' => $staticExplain['findings'] ?? []],
+                'Static-only explain without a request observation must NOT fabricate observed execution',
+            );
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // SYM-12: Changing only the anchor breaks the email destination
+    // -------------------------------------------------------------------------
+
+    #[Given('a clean successful notification journey')]
+    public function givenCleanSuccessfulNotificationJourney(): void
+    {
+        $demoDir = $this->prepareIsolatedDemoWorkspace('SYM-12');
+        $cleanObs = $this->demoMail->observeCommentNotification($demoDir);
+        $this->assertCleanNotificationObservation($cleanObs, 'SYM-12.baseline');
+        $this->receipt->recordPositiveControl('clean_notification_journey', true, [
+            'status_code' => $cleanObs['status_code'],
+            'email_to' => $cleanObs['email_to'],
+            'email_fragment' => $cleanObs['email_fragment'],
+            'anchor_matches_comment_row' => $cleanObs['anchor_matches_comment_row'],
+        ]);
+
+        $sites = $this->locateDemoNotificationSites($demoDir, 'comment_');
+        $baselineExplainCall = $this->cli->explainBySite(
+            workspaceDir: $demoDir,
+            file: 'templates/blog/post_show.html.twig',
+            line: $sites['twig_anchor']['line'],
+            observation: DemoMailObserver::buildSymanticsObservationRecord($cleanObs),
+        );
+        if ($baselineExplainCall['exitCode'] !== 0) {
+            throw new AssertionFailure('SYM-12.baseline_explain_exit', 0, $baselineExplainCall['exitCode'], 'Baseline explain must exit 0');
+        }
+        $this->schemaValidator->assertExplainEnvelope($baselineExplainCall['json'], 'SYM-12.baseline_explain_schema');
+
+        $this->driverState['sym12_clean_obs'] = $cleanObs;
+        $this->driverState['sym12_baseline_explain'] = $baselineExplainCall['json'];
+    }
+
+    #[When('the fixture changes only the Twig anchor prefix from "comment_" to "reply_"')]
+    public function whenFixtureChangesTwigAnchorPrefixFromCommentToReply(): void
+    {
+        $demoDir = $this->requireWorkspace();
+        $mutation = $this->demoWorkspaces->mutateFile(
+            $demoDir,
+            'templates/blog/post_show.html.twig',
+            '<a name="comment_{{ comment.id }}"></a>',
+            '<a name="reply_{{ comment.id }}"></a>',
+        );
+        $this->demoWorkspaces->clearCache($demoDir);
+
+        $mutObs = $this->demoMail->observeCommentNotification($demoDir);
+        if (($mutObs['rendered_html_has_reply_anchor'] ?? false) !== true) {
+            throw new AssertionFailure(
+                'SYM-12.served_html_contains_mutated_reply_anchor',
+                ['rendered_html_has_reply_anchor' => true],
+                $mutObs,
+                'Served post_show HTML must reflect mutated name="reply_" after cache invalidation',
+            );
+        }
+
+        $this->driverState['sym12_mutation'] = $mutation;
+        $this->driverState['sym12_mutated_obs'] = $mutObs;
+    }
+
+    #[Then('the POST still redirects and the new text still appears')]
+    public function thenPostStillRedirectsAndNewTextStillAppears(): void
+    {
+        /** @var array<string, mixed> $obs */
+        $obs = $this->driverState['sym12_mutated_obs'] ?? [];
+
+        $ok = ($obs['status_code'] ?? null) === 303
+            && ($obs['comment_persisted'] ?? false) === true
+            && ($obs['email_count'] ?? null) === 1
+            && ($obs['email_to'] ?? null) === ($obs['post_author_email'] ?? null)
+            && ($obs['destination_status_code'] ?? null) === 200
+            && ($obs['rendered_text_present'] ?? false) === true;
+
+        $this->receipt->recordPositiveControl('mutated_post_redirect_and_text_preserved', $ok, [
+            'status_code' => $obs['status_code'] ?? null,
+            'email_count' => $obs['email_count'] ?? null,
+            'email_to' => $obs['email_to'] ?? null,
+            'post_author_email' => $obs['post_author_email'] ?? null,
+            'rendered_text_present' => $obs['rendered_text_present'] ?? null,
+        ]);
+
+        if (!$ok) {
+            throw new AssertionFailure(
+                'SYM-12.post_redirect_and_text_preserved',
+                [
+                    'status_code' => 303,
+                    'comment_persisted' => true,
+                    'email_count' => 1,
+                    'email_to' => $obs['post_author_email'] ?? null,
+                    'destination_status_code' => 200,
+                    'rendered_text_present' => true,
+                ],
+                $obs,
+                'Changing only the Twig anchor prefix must preserve HTTP 303 redirect, author email delivery, and visible comment text',
+            );
+        }
+    }
+
+    #[Then('the captured link no longer targets that row')]
+    public function thenCapturedLinkNoLongerTargetsThatRow(): void
+    {
+        /** @var array<string, mixed> $obs */
+        $obs = $this->driverState['sym12_mutated_obs'] ?? [];
+        $commentId = $obs['comment_id'] ?? null;
+        $expectedEmailFragment = is_int($commentId) ? 'comment_' . $commentId : null;
+        $expectedRenderedAnchor = is_int($commentId) ? 'reply_' . $commentId : null;
+        $rowAnchors = is_array($obs['rendered_anchors_in_row'] ?? null) ? $obs['rendered_anchors_in_row'] : [];
+
+        $brokenAsExpected = ($obs['anchor_matches_comment_row'] ?? null) === false
+            && $expectedEmailFragment !== null
+            && ($obs['email_fragment'] ?? null) === $expectedEmailFragment
+            && in_array($expectedRenderedAnchor, $rowAnchors, true);
+
+        $this->receipt->recordPositiveControl('independent_anchor_break_observed', $brokenAsExpected, [
+            'email_fragment' => $obs['email_fragment'] ?? null,
+            'rendered_anchors_in_row' => $rowAnchors,
+            'anchor_matches_comment_row' => $obs['anchor_matches_comment_row'] ?? null,
+        ]);
+
+        if (!$brokenAsExpected) {
+            throw new AssertionFailure(
+                'SYM-12.independent_anchor_break',
+                [
+                    'anchor_matches_comment_row' => false,
+                    'email_fragment' => $expectedEmailFragment,
+                    'rendered_anchors_in_row_contains' => $expectedRenderedAnchor,
+                ],
+                $obs,
+                'Captured email #comment_<id> fragment must fail to match mutated #reply_<id> row anchor',
+            );
+        }
+    }
+
+    #[Then('Symantics reports the two incompatible fragment constructions with both locations')]
+    public function thenSymanticsReportsIncompatibleFragmentConstructions(): void
+    {
+        $demoDir = $this->requireWorkspace();
+        /** @var array<string, mixed> $mutObs */
+        $mutObs = $this->driverState['sym12_mutated_obs'] ?? [];
+        $sites = $this->locateDemoNotificationSites($demoDir, 'reply_');
+
+        $call = $this->cli->explainBySite(
+            workspaceDir: $demoDir,
+            file: 'templates/blog/post_show.html.twig',
+            line: $sites['twig_anchor']['line'],
+            observation: DemoMailObserver::buildSymanticsObservationRecord($mutObs),
+        );
+        if ($call['exitCode'] !== 0) {
+            throw new AssertionFailure('SYM-12.explain_exit_code', 0, $call['exitCode'], 'Fresh explain on mutated Demo must exit 0');
+        }
+        $explain = $call['json'];
+        $this->schemaValidator->assertExplainEnvelope($explain, 'SYM-12.explain_envelope_schema');
+
+        $mismatch = $this->findExplainFindingByCode($explain['findings'] ?? [], 'fragment.mismatch');
+        if ($mismatch === null) {
+            throw new AssertionFailure(
+                'SYM-12.explain_fragment_mismatch_finding',
+                [
+                    'code' => 'fragment.mismatch',
+                    'producer' => ['file' => 'src/EventSubscriber/CommentNotificationSubscriber.php', 'prefix' => 'comment_'],
+                    'destination' => ['file' => 'templates/blog/post_show.html.twig', 'prefix' => 'reply_'],
+                ],
+                [
+                    'findings' => $explain['findings'] ?? [],
+                    'paths' => $explain['paths'] ?? [],
+                    'uncertainty' => $explain['uncertainty'] ?? [],
+                ],
+                'Symantics explain must emit a structured fragment.mismatch finding when Twig anchor prefix is changed to reply_',
+            );
+        }
+
+        $producer = $this->extractFindingEndpoint($mismatch, 'producer');
+        $destination = $this->extractFindingEndpoint($mismatch, 'destination');
+
+        $producerLine = is_array($producer) && is_int($producer['line'] ?? null) ? $producer['line'] : 0;
+        $producerOk = is_array($producer)
+            && self::normalizeRelPath((string) ($producer['file'] ?? '')) === 'src/EventSubscriber/CommentNotificationSubscriber.php'
+            && ($producer['prefix'] ?? null) === 'comment_'
+            && $producerLine >= $sites['url_generate']['line']
+            && $producerLine <= $sites['url_fragment']['line'];
+
+        $destinationLine = is_array($destination) && is_int($destination['line'] ?? null) ? $destination['line'] : 0;
+        $destinationOk = is_array($destination)
+            && self::normalizeRelPath((string) ($destination['file'] ?? '')) === 'templates/blog/post_show.html.twig'
+            && ($destination['prefix'] ?? null) === 'reply_'
+            && $destinationLine === $sites['twig_anchor']['line'];
+
+        if (!$producerOk || !$destinationOk) {
+            throw new AssertionFailure(
+                'SYM-12.explain_fragment_mismatch_endpoints',
+                [
+                    'producer' => [
+                        'file' => 'src/EventSubscriber/CommentNotificationSubscriber.php',
+                        'line_range' => [$sites['url_generate']['line'], $sites['url_fragment']['line']],
+                        'prefix' => 'comment_',
+                    ],
+                    'destination' => [
+                        'file' => 'templates/blog/post_show.html.twig',
+                        'line' => $sites['twig_anchor']['line'],
+                        'prefix' => 'reply_',
+                    ],
+                ],
+                ['producer' => $producer, 'destination' => $destination, 'finding' => $mismatch],
+                'fragment.mismatch finding must carry exact producer (comment_) and destination (reply_) source sites',
+            );
+        }
+
+        // Verify clean baseline did NOT emit a false-positive fragment.mismatch.
+        /** @var array<string, mixed> $baselineExplain */
+        $baselineExplain = $this->driverState['sym12_baseline_explain'] ?? [];
+        if ($this->findExplainFindingByCode($baselineExplain['findings'] ?? [], 'fragment.mismatch') !== null) {
+            throw new AssertionFailure(
+                'SYM-12.baseline_no_false_mismatch',
+                'no fragment.mismatch on unmodified Demo',
+                $baselineExplain['findings'] ?? [],
+                'Unmodified Demo baseline must not emit fragment.mismatch',
+            );
+        }
+    }
+
+    #[When('I restore the template and refresh')]
+    public function whenRestoreTemplateAndRefresh(): void
+    {
+        $demoDir = $this->requireWorkspace();
+        $this->demoWorkspaces->restoreFile($demoDir, 'templates/blog/post_show.html.twig');
+        $this->demoWorkspaces->clearCache($demoDir);
+        $this->driverState['sym12_restored_obs'] = $this->demoMail->observeCommentNotification($demoDir);
+    }
+
+    #[Then('the link reaches the new comment and the mismatch disappears')]
+    public function thenLinkReachesNewCommentAndMismatchDisappears(): void
+    {
+        $demoDir = $this->requireWorkspace();
+        /** @var array<string, mixed> $restoredObs */
+        $restoredObs = $this->driverState['sym12_restored_obs'] ?? [];
+        $this->assertCleanNotificationObservation($restoredObs, 'SYM-12.restored');
+
+        $sites = $this->locateDemoNotificationSites($demoDir, 'comment_');
+        $call = $this->cli->explainBySite(
+            workspaceDir: $demoDir,
+            file: 'templates/blog/post_show.html.twig',
+            line: $sites['twig_anchor']['line'],
+            observation: DemoMailObserver::buildSymanticsObservationRecord($restoredObs),
+        );
+        if ($call['exitCode'] !== 0) {
+            throw new AssertionFailure('SYM-12.restored_explain_exit', 0, $call['exitCode'], 'Restored explain must exit 0');
+        }
+        $explain = $call['json'];
+        $this->schemaValidator->assertExplainEnvelope($explain, 'SYM-12.restored_explain_schema');
+
+        if ($this->findExplainFindingByCode($explain['findings'] ?? [], 'fragment.mismatch') !== null) {
+            throw new AssertionFailure(
+                'SYM-12.restored_mismatch_disappeared',
+                'zero fragment.mismatch findings after restoring comment_',
+                $explain['findings'] ?? [],
+                'fragment.mismatch must disappear after restoring comment_ in post_show.html.twig',
+            );
+        }
+
+        if (in_array('site.unexplained', $explain['uncertainty'] ?? [], true) || ($explain['paths'] ?? []) === []) {
+            throw new AssertionFailure(
+                'SYM-12.restored_chain_intact',
+                'non-empty paths without site.unexplained',
+                ['paths' => $explain['paths'] ?? [], 'uncertainty' => $explain['uncertainty'] ?? []],
+                'Restored template explain must still explain the intact notification chain',
+            );
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // SYM-13: A live search crosses the two-character threshold
+    // -------------------------------------------------------------------------
+
+    #[Given('the installed Demo search page in a real browser with JavaScript')]
+    public function givenInstalledDemoSearchPageInRealBrowser(): void
+    {
+        $this->prepareIsolatedDemoWorkspace('SYM-13');
+    }
+
+    #[When('I type "lorem" then "l" then "lo" waiting for each live update')]
+    public function whenTypeLoremThenLThenLoWaitingForLiveUpdates(): void
+    {
+        $demoDir = $this->requireWorkspace();
+        $this->driverState['sym13_browser'] = $this->demoBrowser->runSearchSequence($demoDir, ['lorem', 'l', 'lo']);
+    }
+
+    #[Then('the page shows the known post, explicit no results and a matching post respectively without navigation')]
+    public function thenPageShowsTwoCharLiveSearchOutcomesWithoutNavigation(): void
+    {
+        /** @var array<string, mixed> $run */
+        $run = $this->driverState['sym13_browser'] ?? [];
+        $this->assertTwoCharBrowserExperience($run, 'SYM-13');
+        $this->receipt->recordPositiveControl('browser_live_search_two_char_threshold', true, [
+            'server_pid' => $run['server_pid'] ?? null,
+            'chromium_executable' => $run['chromium_executable'] ?? null,
+            'lorem_titles_count' => count($run['by_query']['lorem']['titles'] ?? []),
+            'l_no_results' => $run['by_query']['l']['has_no_results_state'] ?? null,
+            'lo_titles_count' => count($run['by_query']['lo']['titles'] ?? []),
+            'all_same_document' => true,
+        ]);
+    }
+
+    #[Then('Symantics connects the Twig input, LiveProp, getter and repository filter')]
+    public function thenSymanticsConnectsTwigInputLivePropGetterAndRepositoryFilter(): void
+    {
+        $demoDir = $this->requireWorkspace();
+        $sites = $this->locateDemoSearchSites($demoDir, 2);
+
+        $call = $this->cli->explainBySite(
+            workspaceDir: $demoDir,
+            file: 'templates/components/BlogSearch.html.twig',
+            line: $sites['twig_model']['line'],
+        );
+        if ($call['exitCode'] !== 0) {
+            throw new AssertionFailure(
+                'SYM-13.explain_exit_code',
+                0,
+                ['exitCode' => $call['exitCode'], 'stderr' => $call['stderr'], 'json' => $call['json']],
+                'vendor/bin/symantics explain must exit 0 on BlogSearch.html.twig data-model site',
+            );
+        }
+
+        $explain = $call['json'];
+        $this->schemaValidator->assertExplainEnvelope($explain, 'SYM-13.explain_envelope_schema');
+        $this->driverState['sym13_explain'] = $explain;
+        $this->driverState['sym13_sites'] = $sites;
+
+        $this->assertLiveSearchChainExplained(
+            explain: $explain,
+            expectedNodes: [
+                'twig_input' => ['file' => 'templates/components/BlogSearch.html.twig', 'min' => $sites['twig_model']['line'], 'max' => $sites['twig_model']['line']],
+                'live_prop' => ['file' => 'src/Twig/Components/BlogSearch.php', 'min' => $sites['live_prop_attr']['line'], 'max' => $sites['live_prop_decl']['line']],
+                'getter' => ['file' => 'src/Twig/Components/BlogSearch.php', 'min' => $sites['getter_def']['line'], 'max' => $sites['getter_call']['line']],
+                'repository_filter' => ['file' => 'src/Repository/PostRepository.php', 'min' => $sites['filter_line']['line'], 'max' => $sites['filter_line']['line']],
+            ],
+            assertionPrefix: 'SYM-13',
+        );
+    }
+
+    #[Then('the reported inclusive minimum is two characters with a source location')]
+    public function thenReportedInclusiveMinimumIsTwoWithSourceLocation(): void
+    {
+        /** @var array<string, mixed> $explain */
+        $explain = $this->driverState['sym13_explain'] ?? [];
+        /** @var array<string, array<string, mixed>> $sites */
+        $sites = $this->driverState['sym13_sites'] ?? [];
+
+        $this->assertSearchMinTermLengthFinding(
+            explain: $explain,
+            expectedMin: 2,
+            expectedFile: 'src/Repository/PostRepository.php',
+            expectedLine: (int) $sites['filter_line']['line'],
+            assertionPrefix: 'SYM-13',
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // SYM-14: The underlying rule changes without changing the user interface
+    // -------------------------------------------------------------------------
+
+    #[Given('the verified two-character experience')]
+    public function givenVerifiedTwoCharacterExperience(): void
+    {
+        $demoDir = $this->prepareIsolatedDemoWorkspace('SYM-14');
+        $baseBrowser = $this->demoBrowser->runSearchSequence($demoDir, ['lorem', 'l', 'lo']);
+        $this->assertTwoCharBrowserExperience($baseBrowser, 'SYM-14.baseline');
+        $this->receipt->recordPositiveControl('baseline_two_char_browser_experience', true, [
+            'server_pid' => $baseBrowser['server_pid'],
+            'lo_titles_count' => count($baseBrowser['by_query']['lo']['titles'] ?? []),
+        ]);
+
+        $sites = $this->locateDemoSearchSites($demoDir, 2);
+        $baseExplainCall = $this->cli->explainBySite(
+            workspaceDir: $demoDir,
+            file: 'templates/components/BlogSearch.html.twig',
+            line: $sites['twig_model']['line'],
+        );
+        if ($baseExplainCall['exitCode'] !== 0) {
+            throw new AssertionFailure('SYM-14.baseline_explain_exit', 0, $baseExplainCall['exitCode'], 'Baseline explain must exit 0');
+        }
+        $this->schemaValidator->assertExplainEnvelope($baseExplainCall['json'], 'SYM-14.baseline_explain_schema');
+
+        $this->driverState['sym14_base_browser'] = $baseBrowser;
+        $this->driverState['sym14_old_snapshot'] = (string) $baseExplainCall['json']['snapshot'];
+        $this->driverState['sym14_base_explain'] = $baseExplainCall['json'];
+        $this->driverState['sym14_base_sites'] = $sites;
+    }
+
+    #[When('the fixture changes the minimum term length from two to three')]
+    public function whenFixtureChangesMinimumTermLengthFromTwoToThree(): void
+    {
+        $demoDir = $this->requireWorkspace();
+        $mutation = $this->demoWorkspaces->mutateFile(
+            $demoDir,
+            'src/Repository/PostRepository.php',
+            '2 <= $term->length()',
+            '3 <= $term->length()',
+        );
+
+        // Start a brand-new PHP server process after clearing cache so changed PHP code is provably loaded.
+        $mutBrowser = $this->demoBrowser->runSearchSequence($demoDir, ['lorem', 'l', 'lo', 'lor'], clearCacheBeforeStart: true);
+        $basePid = (int) ($this->driverState['sym14_base_browser']['server_pid'] ?? 0);
+        if ($mutBrowser['server_pid'] === $basePid) {
+            throw new AssertionFailure(
+                'SYM-14.fresh_php_server_process',
+                'distinct server PID after mutation',
+                ['base_pid' => $basePid, 'mutated_pid' => $mutBrowser['server_pid']],
+                'Mutated browser run must restart a brand-new PHP server process',
+            );
+        }
+
+        $this->driverState['sym14_mutation'] = $mutation;
+        $this->driverState['sym14_mutated_browser'] = $mutBrowser;
+    }
+
+    #[Then('"lo" yields no results, "lor" matches and "lorem" still finds the known post')]
+    public function thenMutatedThreeCharBrowserOutcomesMatch(): void
+    {
+        /** @var array<string, mixed> $run */
+        $run = $this->driverState['sym14_mutated_browser'] ?? [];
+        $this->assertBrowserNoErrors($run, 'SYM-14.mutated_browser');
+
+        $byQuery = $run['by_query'] ?? [];
+        $lorem = $byQuery['lorem'] ?? null;
+        $l = $byQuery['l'] ?? null;
+        $lo = $byQuery['lo'] ?? null;
+        $lor = $byQuery['lor'] ?? null;
+
+        $ok = is_array($lorem) && is_array($l) && is_array($lo) && is_array($lor)
+            && ($lorem['live_request_status'] ?? null) === 200
+            && ($lorem['same_document'] ?? false) === true
+            && ($lorem['has_known_lorem_post'] ?? false) === true
+            && ($lorem['has_no_results_state'] ?? true) === false
+            && ($l['live_request_status'] ?? null) === 200
+            && ($l['same_document'] ?? false) === true
+            && ($l['titles'] ?? null) === []
+            && ($l['has_no_results_state'] ?? false) === true
+            && ($lo['live_request_status'] ?? null) === 200
+            && ($lo['same_document'] ?? false) === true
+            && ($lo['titles'] ?? null) === []
+            && ($lo['has_no_results_state'] ?? false) === true
+            && ($lor['live_request_status'] ?? null) === 200
+            && ($lor['same_document'] ?? false) === true
+            && count($lor['titles'] ?? []) >= 1
+            && ($lor['has_no_results_state'] ?? true) === false;
+
+        $this->receipt->recordPositiveControl('mutated_three_char_browser_experience', $ok, [
+            'server_pid' => $run['server_pid'] ?? null,
+            'lorem_has_known_post' => $lorem['has_known_lorem_post'] ?? null,
+            'l_no_results' => $l['has_no_results_state'] ?? null,
+            'lo_no_results' => $lo['has_no_results_state'] ?? null,
+            'lor_titles_count' => is_array($lor) ? count($lor['titles'] ?? []) : 0,
+        ]);
+
+        if (!$ok) {
+            throw new AssertionFailure(
+                'SYM-14.mutated_browser_three_char_outcomes',
+                [
+                    'lorem' => ['known_post' => true, 'same_document' => true],
+                    'l' => ['no_results' => true, 'same_document' => true],
+                    'lo' => ['no_results' => true, 'same_document' => true],
+                    'lor' => ['matching_titles_min' => 1, 'same_document' => true],
+                ],
+                $byQuery,
+                'With inclusive minimum raised to 3, browser must show no results for "l" and "lo", matches for "lor", and known post for "lorem" without navigation',
+            );
+        }
+    }
+
+    #[Then('a fresh Symantics query identifies the inclusive minimum of three and the affected component')]
+    public function thenFreshSymanticsQueryIdentifiesInclusiveMinThreeAndAffectedComponent(): void
+    {
+        $demoDir = $this->requireWorkspace();
+        $oldSnapshot = (string) ($this->driverState['sym14_old_snapshot'] ?? '');
+        $sites = $this->locateDemoSearchSites($demoDir, 3);
+
+        $call = $this->cli->explainBySite(
+            workspaceDir: $demoDir,
+            file: 'templates/components/BlogSearch.html.twig',
+            line: $sites['twig_model']['line'],
+        );
+        if ($call['exitCode'] !== 0) {
+            throw new AssertionFailure('SYM-14.fresh_explain_exit', 0, $call['exitCode'], 'Fresh explain on mutated Demo must exit 0');
+        }
+        $explain = $call['json'];
+        $this->schemaValidator->assertExplainEnvelope($explain, 'SYM-14.fresh_explain_schema');
+
+        if ((string) $explain['snapshot'] === $oldSnapshot) {
+            throw new AssertionFailure(
+                'SYM-14.snapshot_changed_after_mutation',
+                'new snapshot digest distinct from ' . $oldSnapshot,
+                $explain['snapshot'],
+                'Mutating PostRepository.php must produce a new snapshot digest',
+            );
+        }
+
+        $this->assertLiveSearchChainExplained(
+            explain: $explain,
+            expectedNodes: [
+                'twig_input' => ['file' => 'templates/components/BlogSearch.html.twig', 'min' => $sites['twig_model']['line'], 'max' => $sites['twig_model']['line']],
+                'live_prop' => ['file' => 'src/Twig/Components/BlogSearch.php', 'min' => $sites['live_prop_attr']['line'], 'max' => $sites['live_prop_decl']['line']],
+                'getter' => ['file' => 'src/Twig/Components/BlogSearch.php', 'min' => $sites['getter_def']['line'], 'max' => $sites['getter_call']['line']],
+                'repository_filter' => ['file' => 'src/Repository/PostRepository.php', 'min' => $sites['filter_line']['line'], 'max' => $sites['filter_line']['line']],
+            ],
+            assertionPrefix: 'SYM-14.mutated',
+        );
+
+        $this->assertSearchMinTermLengthFinding(
+            explain: $explain,
+            expectedMin: 3,
+            expectedFile: 'src/Repository/PostRepository.php',
+            expectedLine: $sites['filter_line']['line'],
+            assertionPrefix: 'SYM-14.mutated',
+        );
+
+        // Verify affected component BlogSearch is clearly identified.
+        $serialized = json_encode($explain, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        if (!str_contains($serialized, 'BlogSearch')) {
+            throw new AssertionFailure(
+                'SYM-14.affected_component_identified',
+                'affected component BlogSearch referenced in explain response',
+                $explain,
+                'Fresh Symantics explain must identify affected LiveComponent BlogSearch',
+            );
+        }
+
+        // Also confirm baseline pre-mutation explain reported inclusive_min === 2 (not hardcoded 3).
+        /** @var array<string, mixed> $baseExplain */
+        $baseExplain = $this->driverState['sym14_base_explain'] ?? [];
+        /** @var array<string, array<string, mixed>> $baseSites */
+        $baseSites = $this->driverState['sym14_base_sites'] ?? $sites;
+        $this->assertSearchMinTermLengthFinding(
+            explain: $baseExplain,
+            expectedMin: 2,
+            expectedFile: 'src/Repository/PostRepository.php',
+            expectedLine: (int) $baseSites['filter_line']['line'],
+            assertionPrefix: 'SYM-14.baseline',
+        );
+
+        $this->driverState['sym14_mutated_snapshot'] = (string) $explain['snapshot'];
+    }
+
+    #[Then('the previous two-character explanation cannot be reused as current')]
+    public function thenPreviousTwoCharExplanationCannotBeReusedAsCurrent(): void
+    {
+        $demoDir = $this->requireWorkspace();
+        $oldSnapshot = (string) ($this->driverState['sym14_old_snapshot'] ?? '');
+        $sites = $this->locateDemoSearchSites($demoDir, 3);
+
+        $staleCall = $this->cli->explainBySite(
+            workspaceDir: $demoDir,
+            file: 'templates/components/BlogSearch.html.twig',
+            line: $sites['twig_model']['line'],
+            expectedSnapshot: $oldSnapshot,
+        );
+
+        if ($staleCall['exitCode'] !== 3) {
+            throw new AssertionFailure(
+                'SYM-14.stale_snapshot_exit_code',
+                3,
+                ['exitCode' => $staleCall['exitCode'], 'json' => $staleCall['json']],
+                'Resubmitting old 2-character snapshot to explain --expected-snapshot must fail with exit code 3',
+            );
+        }
+
+        $this->schemaValidator->assertErrorEnvelope($staleCall['json'], 'stale_snapshot', 'SYM-14.stale_snapshot_envelope');
+        $err = $staleCall['json']['error'];
+        if (($err['expected_snapshot'] ?? null) !== $oldSnapshot
+            || !is_string($err['current_snapshot'] ?? null)
+            || $err['current_snapshot'] === $oldSnapshot
+        ) {
+            throw new AssertionFailure(
+                'SYM-14.stale_snapshot_digests',
+                ['expected_snapshot' => $oldSnapshot, 'current_snapshot' => 'distinct 64-hex digest'],
+                $err,
+                'stale_snapshot error must report expected_snapshot and distinct current_snapshot',
+            );
+        }
+    }
+
+    #[When('I restore the repository rule and refresh the running application')]
+    public function whenRestoreRepositoryRuleAndRefreshRunningApplication(): void
+    {
+        $demoDir = $this->requireWorkspace();
+        $this->demoWorkspaces->restoreFile($demoDir, 'src/Repository/PostRepository.php');
+
+        $restoredBrowser = $this->demoBrowser->runSearchSequence($demoDir, ['lorem', 'l', 'lo'], clearCacheBeforeStart: true);
+        $mutPid = (int) ($this->driverState['sym14_mutated_browser']['server_pid'] ?? 0);
+        if ($restoredBrowser['server_pid'] === $mutPid) {
+            throw new AssertionFailure(
+                'SYM-14.restored_fresh_php_server_process',
+                'distinct server PID after restoration',
+                ['mutated_pid' => $mutPid, 'restored_pid' => $restoredBrowser['server_pid']],
+                'Restored browser run must restart a brand-new PHP server process',
+            );
+        }
+
+        $this->driverState['sym14_restored_browser'] = $restoredBrowser;
+    }
+
+    #[Then('the two-character match and the two-character explanation both return')]
+    public function thenTwoCharMatchAndExplanationBothReturn(): void
+    {
+        $demoDir = $this->requireWorkspace();
+        /** @var array<string, mixed> $restoredBrowser */
+        $restoredBrowser = $this->driverState['sym14_restored_browser'] ?? [];
+        $this->assertTwoCharBrowserExperience($restoredBrowser, 'SYM-14.restored_browser');
+
+        $sites = $this->locateDemoSearchSites($demoDir, 2);
+        $call = $this->cli->explainBySite(
+            workspaceDir: $demoDir,
+            file: 'templates/components/BlogSearch.html.twig',
+            line: $sites['twig_model']['line'],
+        );
+        if ($call['exitCode'] !== 0) {
+            throw new AssertionFailure('SYM-14.restored_explain_exit', 0, $call['exitCode'], 'Restored explain must exit 0');
+        }
+        $explain = $call['json'];
+        $this->schemaValidator->assertExplainEnvelope($explain, 'SYM-14.restored_explain_schema');
+
+        $this->assertSearchMinTermLengthFinding(
+            explain: $explain,
+            expectedMin: 2,
+            expectedFile: 'src/Repository/PostRepository.php',
+            expectedLine: $sites['filter_line']['line'],
+            assertionPrefix: 'SYM-14.restored',
+        );
+
+        // Generalized anti-hardcoding check with renamed component & repository (CatalogSearch / ItemRepository / min=4).
+        $this->assertRenamedSearchFixtureExplained($demoDir, 'SYM-14');
+    }
+
+    // -------------------------------------------------------------------------
     // Internal helpers
     // -------------------------------------------------------------------------
+
+    private function prepareIsolatedDemoWorkspace(string $assertionPrefix): string
+    {
+        $repoDir = $this->ensureSymanticsArtifactsRepo();
+        $setup = $this->demoWorkspaces->createDisposableDemoWithBundle($repoDir);
+        $demoDir = $setup['dir'];
+        $this->workspaceDir = $demoDir;
+
+        $this->cli->assertInstalledBinary($demoDir);
+
+        // Positive control: upstream BlogControllerTest.php must pass after installing minspec/symantics-bundle.
+        $phpunit = $this->demoWorkspaces->runUpstreamBlogControllerTest($demoDir);
+        $this->receipt->recordPositiveControl('upstream_blog_controller_test', $phpunit['passed'], [
+            'exitCode' => $phpunit['exitCode'],
+            'pinned_commit' => $setup['pinnedCommit'],
+            'added_packages' => $setup['addedPackages'],
+        ]);
+        if (!$phpunit['passed']) {
+            throw new AssertionFailure(
+                $assertionPrefix . '.positive_control_upstream_blog_controller_test',
+                ['exitCode' => 0],
+                $phpunit,
+                'Upstream symfony/demo BlogControllerTest.php must pass after installing minspec/symantics-bundle',
+            );
+        }
+
+        // Positive control: installed vendor/bin/symantics discover must succeed with Twig available.
+        $discCall = $this->cli->discover($demoDir);
+        if ($discCall['exitCode'] !== 0) {
+            $this->receipt->recordPositiveControl('demo_cli_discover', false, $discCall);
+            throw new AssertionFailure(
+                $assertionPrefix . '.positive_control_demo_discover',
+                0,
+                $discCall['exitCode'],
+                'Installed vendor/bin/symantics discover must exit 0 inside pinned Demo',
+            );
+        }
+        $this->schemaValidator->assertDiscoverEnvelope($discCall['json'], $assertionPrefix . '.discover_envelope_schema');
+        if (($discCall['json']['providers']['twig']['available'] ?? false) !== true) {
+            $this->receipt->recordPositiveControl('demo_cli_discover', false, $discCall['json']['providers'] ?? []);
+            throw new AssertionFailure(
+                $assertionPrefix . '.positive_control_demo_twig_provider',
+                ['providers.twig.available' => true],
+                $discCall['json']['providers'] ?? [],
+                'Pinned Demo has twig/twig installed so providers.twig.available must be true',
+            );
+        }
+        $this->lastDiscover = $discCall['json'];
+        $this->receipt->recordPositiveControl('demo_cli_discover', true, [
+            'snapshot' => $discCall['json']['snapshot'],
+            'twig_available' => true,
+        ]);
+
+        return $demoDir;
+    }
+
+    /**
+     * @param array<string, mixed> $obs
+     */
+    private function assertCleanNotificationObservation(array $obs, string $assertionPrefix): void
+    {
+        $commentId = $obs['comment_id'] ?? null;
+        $expectedFragment = is_int($commentId) ? 'comment_' . $commentId : null;
+        $rowAnchors = is_array($obs['rendered_anchors_in_row'] ?? null) ? $obs['rendered_anchors_in_row'] : [];
+
+        $ok = ($obs['csrf_token_present'] ?? false) === true
+            && ($obs['status_code'] ?? null) === 303
+            && ($obs['comment_persisted'] ?? false) === true
+            && $expectedFragment !== null
+            && ($obs['reader_username'] ?? null) === 'john_user'
+            && ($obs['post_author_username'] ?? null) !== 'john_user'
+            && ($obs['event_dispatched'] ?? false) === true
+            && ($obs['notification_listener_executed'] ?? false) === true
+            && ($obs['email_count'] ?? null) === 1
+            && is_string($obs['post_author_email'] ?? null)
+            && ($obs['post_author_email'] ?? '') !== ''
+            && ($obs['email_to'] ?? null) === $obs['post_author_email']
+            && ($obs['email_origin_valid'] ?? false) === true
+            && ($obs['email_fragment'] ?? null) === $expectedFragment
+            && ($obs['destination_status_code'] ?? null) === 200
+            && ($obs['rendered_text_present'] ?? false) === true
+            && ($obs['anchor_matches_comment_row'] ?? false) === true
+            && in_array($expectedFragment, $rowAnchors, true);
+
+        if (!$ok) {
+            throw new AssertionFailure(
+                $assertionPrefix . '.independent_mail_and_dom_control',
+                [
+                    'status_code' => 303,
+                    'comment_persisted' => true,
+                    'event_dispatched' => true,
+                    'notification_listener_executed' => true,
+                    'email_count' => 1,
+                    'email_to' => $obs['post_author_email'] ?? 'post author email',
+                    'email_fragment' => $expectedFragment,
+                    'rendered_text_present' => true,
+                    'anchor_matches_comment_row' => true,
+                ],
+                $obs,
+                'Independent mail + DOM observer did not verify a clean end-to-end comment notification targeting the new comment row',
+            );
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $run
+     */
+    private function assertBrowserNoErrors(array $run, string $assertionPrefix): void
+    {
+        $consoleErrors = is_array($run['console_errors'] ?? null) ? $run['console_errors'] : [];
+        $pageErrors = is_array($run['page_errors'] ?? null) ? $run['page_errors'] : [];
+        $failedRequests = is_array($run['failed_requests'] ?? null) ? $run['failed_requests'] : [];
+
+        if ($consoleErrors !== [] || $pageErrors !== [] || $failedRequests !== []) {
+            throw new AssertionFailure(
+                $assertionPrefix . '.zero_browser_errors',
+                ['console_errors' => [], 'page_errors' => [], 'failed_requests' => []],
+                ['console_errors' => $consoleErrors, 'page_errors' => $pageErrors, 'failed_requests' => $failedRequests],
+                'Playwright browser observed unexpected console, page, or network errors',
+            );
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $run
+     */
+    private function assertTwoCharBrowserExperience(array $run, string $assertionPrefix): void
+    {
+        $this->assertBrowserNoErrors($run, $assertionPrefix);
+
+        $byQuery = is_array($run['by_query'] ?? null) ? $run['by_query'] : [];
+        $lorem = $byQuery['lorem'] ?? null;
+        $l = $byQuery['l'] ?? null;
+        $lo = $byQuery['lo'] ?? null;
+
+        $ok = is_array($lorem) && is_array($l) && is_array($lo)
+            && ($lorem['live_request_status'] ?? null) === 200
+            && ($lorem['live_props_query'] ?? null) === 'lorem'
+            && ($lorem['same_document'] ?? false) === true
+            && ($lorem['has_known_lorem_post'] ?? false) === true
+            && ($lorem['has_no_results_state'] ?? true) === false
+            && ($l['live_request_status'] ?? null) === 200
+            && ($l['live_props_query'] ?? null) === 'l'
+            && ($l['same_document'] ?? false) === true
+            && ($l['titles'] ?? null) === []
+            && ($l['has_no_results_state'] ?? false) === true
+            && ($lo['live_request_status'] ?? null) === 200
+            && ($lo['live_props_query'] ?? null) === 'lo'
+            && ($lo['same_document'] ?? false) === true
+            && count($lo['titles'] ?? []) >= 1
+            && ($lo['has_no_results_state'] ?? true) === false;
+
+        if (!$ok) {
+            throw new AssertionFailure(
+                $assertionPrefix . '.two_char_live_search_outcomes',
+                [
+                    'lorem' => ['known_post' => true, 'same_document' => true],
+                    'l' => ['titles' => [], 'has_no_results_state' => true, 'same_document' => true],
+                    'lo' => ['matching_titles_min' => 1, 'has_no_results_state' => false, 'same_document' => true],
+                ],
+                $byQuery,
+                'Real browser live search must show known Lorem post for "lorem", explicit no-results for "l", and matching post(s) for "lo" without navigation',
+            );
+        }
+    }
+
+    /**
+     * @return array<string, array<string, mixed>>
+     */
+    private function locateDemoNotificationSites(string $demoDir, string $twigPrefix): array
+    {
+        return [
+            'route_def' => $this->siteLocator->locateLiteral(
+                $demoDir,
+                'src/Controller/BlogController.php',
+                "'blog_post'",
+                "#[Route('/posts/{slug:post}', name: 'blog_post'",
+            ),
+            'dispatch' => $this->siteLocator->locateLiteral(
+                $demoDir,
+                'src/Controller/BlogController.php',
+                'CommentCreatedEvent',
+                '$eventDispatcher->dispatch(new CommentCreatedEvent($comment));',
+            ),
+            'subscriber_map' => $this->siteLocator->locateLiteral(
+                $demoDir,
+                'src/EventSubscriber/CommentNotificationSubscriber.php',
+                "'onCommentCreated'",
+                "CommentCreatedEvent::class => 'onCommentCreated'",
+            ),
+            'subscriber_handler' => $this->siteLocator->locateLiteral(
+                $demoDir,
+                'src/EventSubscriber/CommentNotificationSubscriber.php',
+                'onCommentCreated',
+                'public function onCommentCreated(CommentCreatedEvent $event): void',
+            ),
+            'url_generate' => $this->siteLocator->locateLiteral(
+                $demoDir,
+                'src/EventSubscriber/CommentNotificationSubscriber.php',
+                "'blog_post'",
+                "\$this->urlGenerator->generate('blog_post'",
+            ),
+            'url_fragment' => $this->siteLocator->locateLiteral(
+                $demoDir,
+                'src/EventSubscriber/CommentNotificationSubscriber.php',
+                "'comment_'",
+                "'_fragment' => 'comment_'.\$comment->getId()",
+            ),
+            'xliff_unit' => $this->siteLocator->locateLiteral(
+                $demoDir,
+                'translations/messages+intl-icu.en.xlf',
+                'notification.comment_created.description',
+                '<trans-unit id="notification.comment_created.description">',
+            ),
+            'xliff_link' => $this->siteLocator->locateLiteral(
+                $demoDir,
+                'translations/messages+intl-icu.en.xlf',
+                '{link}',
+                '<a href="{link}">this link</a>',
+            ),
+            'twig_anchor' => $this->siteLocator->locateLiteral(
+                $demoDir,
+                'templates/blog/post_show.html.twig',
+                $twigPrefix,
+                '<a name="' . $twigPrefix . '{{ comment.id }}"></a>',
+            ),
+        ];
+    }
+
+    /**
+     * @return array<string, array<string, mixed>>
+     */
+    private function locateDemoSearchSites(string $demoDir, int $expectedMin): array
+    {
+        return [
+            'twig_model' => $this->siteLocator->locateLiteral(
+                $demoDir,
+                'templates/components/BlogSearch.html.twig',
+                'data-model="query"',
+            ),
+            'live_prop_attr' => $this->siteLocator->locateLiteral(
+                $demoDir,
+                'src/Twig/Components/BlogSearch.php',
+                '#[LiveProp(writable: true)]',
+            ),
+            'live_prop_decl' => $this->siteLocator->locateLiteral(
+                $demoDir,
+                'src/Twig/Components/BlogSearch.php',
+                'public string $query',
+            ),
+            'getter_def' => $this->siteLocator->locateLiteral(
+                $demoDir,
+                'src/Twig/Components/BlogSearch.php',
+                'public function getPosts()',
+            ),
+            'getter_call' => $this->siteLocator->locateLiteral(
+                $demoDir,
+                'src/Twig/Components/BlogSearch.php',
+                'findBySearchQuery($this->query)',
+            ),
+            'filter_line' => $this->siteLocator->locateLiteral(
+                $demoDir,
+                'src/Repository/PostRepository.php',
+                sprintf('%d <= $term->length()', $expectedMin),
+            ),
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $explain
+     * @param array<string, array{file: string, min: int, max: int}> $expectedNodes
+     */
+    private function assertNotificationChainExplained(
+        array $explain,
+        array $expectedNodes,
+        string $expectedPrefix,
+        string $assertionPrefix,
+    ): void {
+        $uncertainty = is_array($explain['uncertainty'] ?? null) ? $explain['uncertainty'] : [];
+        $paths = is_array($explain['paths'] ?? null) ? $explain['paths'] : [];
+        $findings = is_array($explain['findings'] ?? null) ? $explain['findings'] : [];
+
+        if (in_array('site.unexplained', $uncertainty, true) || $paths === []) {
+            throw new AssertionFailure(
+                $assertionPrefix . '.explain_notification_chain_present',
+                [
+                    'uncertainty_without' => 'site.unexplained',
+                    'paths' => 'non-empty 6-node notification chain',
+                    'expected_nodes' => $expectedNodes,
+                ],
+                [
+                    'paths' => $paths,
+                    'findings' => $findings,
+                    'uncertainty' => $uncertainty,
+                ],
+                'Symantics explain returned unexplained site instead of explaining the cross-language notification chain',
+            );
+        }
+
+        $sites = $this->collectAllExplainSites($explain);
+        $missingNodes = [];
+        foreach ($expectedNodes as $nodeName => $spec) {
+            if (!$this->explainSitesContainRange($sites, $spec['file'], $spec['min'], $spec['max'])) {
+                $missingNodes[$nodeName] = $spec;
+            }
+        }
+        if ($missingNodes !== []) {
+            throw new AssertionFailure(
+                $assertionPrefix . '.explain_all_six_chain_nodes',
+                $expectedNodes,
+                ['missing_nodes' => $missingNodes, 'observed_sites' => $sites],
+                'Symantics explain must include verifiable source sites for all 6 notification chain nodes (dispatch, subscriber, URL+fragment, translation, route, Twig anchor)',
+            );
+        }
+
+        $serialized = json_encode($explain, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        if (!str_contains($serialized, $expectedPrefix)) {
+            throw new AssertionFailure(
+                $assertionPrefix . '.explain_fragment_prefix_modeled',
+                ['prefix' => $expectedPrefix],
+                $explain,
+                sprintf('Explain response must model fragment prefix "%s" and its dynamic ID expression', $expectedPrefix),
+            );
+        }
+
+        if ($this->findExplainFindingByCode($findings, 'fragment.mismatch') !== null) {
+            throw new AssertionFailure(
+                $assertionPrefix . '.explain_clean_no_mismatch',
+                'zero fragment.mismatch findings on matching prefixes',
+                $findings,
+                'Clean matching fragment prefixes must not report fragment.mismatch',
+            );
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $explain
+     * @param array<string, array{file: string, min: int, max: int}> $expectedNodes
+     */
+    private function assertLiveSearchChainExplained(
+        array $explain,
+        array $expectedNodes,
+        string $assertionPrefix,
+    ): void {
+        $uncertainty = is_array($explain['uncertainty'] ?? null) ? $explain['uncertainty'] : [];
+        $paths = is_array($explain['paths'] ?? null) ? $explain['paths'] : [];
+        $findings = is_array($explain['findings'] ?? null) ? $explain['findings'] : [];
+
+        if (in_array('site.unexplained', $uncertainty, true) || $paths === []) {
+            throw new AssertionFailure(
+                $assertionPrefix . '.explain_live_search_chain_present',
+                [
+                    'uncertainty_without' => 'site.unexplained',
+                    'paths' => 'non-empty live search chain connecting Twig input, LiveProp, getter, repository filter',
+                    'expected_nodes' => $expectedNodes,
+                ],
+                [
+                    'paths' => $paths,
+                    'findings' => $findings,
+                    'uncertainty' => $uncertainty,
+                ],
+                'Symantics explain returned unexplained site instead of connecting Twig input, LiveProp, getter, and repository filter',
+            );
+        }
+
+        $sites = $this->collectAllExplainSites($explain);
+        $missingNodes = [];
+        foreach ($expectedNodes as $nodeName => $spec) {
+            if (!$this->explainSitesContainRange($sites, $spec['file'], $spec['min'], $spec['max'])) {
+                $missingNodes[$nodeName] = $spec;
+            }
+        }
+        if ($missingNodes !== []) {
+            throw new AssertionFailure(
+                $assertionPrefix . '.explain_live_search_all_four_nodes',
+                $expectedNodes,
+                ['missing_nodes' => $missingNodes, 'observed_sites' => $sites],
+                'Symantics explain must include verifiable source sites for Twig input, writable LiveProp, getter, and repository filter',
+            );
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $explain
+     */
+    private function assertSearchMinTermLengthFinding(
+        array $explain,
+        int $expectedMin,
+        string $expectedFile,
+        int $expectedLine,
+        string $assertionPrefix,
+    ): void {
+        $findings = is_array($explain['findings'] ?? null) ? $explain['findings'] : [];
+        $finding = $this->findExplainFindingByCode($findings, 'search.min_term_length');
+
+        if ($finding === null) {
+            throw new AssertionFailure(
+                $assertionPrefix . '.search_min_term_length_finding',
+                [
+                    'code' => 'search.min_term_length',
+                    'details' => ['inclusive_min' => $expectedMin],
+                    'file' => $expectedFile,
+                    'line' => $expectedLine,
+                ],
+                ['findings' => $findings, 'uncertainty' => $explain['uncertainty'] ?? []],
+                'Symantics explain must report finding code="search.min_term_length"',
+            );
+        }
+
+        $actualMin = is_array($finding['details'] ?? null) ? ($finding['details']['inclusive_min'] ?? null) : null;
+        $actualFile = $this->extractFindingFile($finding);
+        $actualLine = $this->extractFindingLine($finding);
+
+        if ($actualMin !== $expectedMin || $actualFile !== $expectedFile || $actualLine !== $expectedLine) {
+            throw new AssertionFailure(
+                $assertionPrefix . '.search_min_term_length_details',
+                [
+                    'inclusive_min' => $expectedMin,
+                    'file' => $expectedFile,
+                    'line' => $expectedLine,
+                ],
+                [
+                    'inclusive_min' => $actualMin,
+                    'file' => $actualFile,
+                    'line' => $actualLine,
+                    'finding' => $finding,
+                ],
+                sprintf('search.min_term_length must report inclusive_min=%d at %s:%d', $expectedMin, $expectedFile, $expectedLine),
+            );
+        }
+    }
+
+    private function assertRenamedFragmentFixtureExplained(string $demoDir, string $assertionPrefix): void
+    {
+        $fixtureSrc = $this->repoRoot . '/tests/fixtures/sym11-renamed-fragment';
+        $fixtureWs = $this->workspaces->createTempDir('symantics-sym11-gen-');
+        $this->workspaces->copyTree($fixtureSrc, $fixtureWs);
+
+        $routeSite = $this->siteLocator->locateLiteral($fixtureWs, 'src/Controller/TopicController.php', "'topic_view'");
+        $dispatchSite = $this->siteLocator->locateLiteral($fixtureWs, 'src/Controller/TopicController.php', 'NotePublishedEvent', '$eventDispatcher->dispatch(new NotePublishedEvent($note));');
+        $subMapSite = $this->siteLocator->locateLiteral($fixtureWs, 'src/EventSubscriber/NoteAlertSubscriber.php', "'onNotePublished'");
+        $subHandlerSite = $this->siteLocator->locateLiteral($fixtureWs, 'src/EventSubscriber/NoteAlertSubscriber.php', 'public function onNotePublished');
+        $urlGenSite = $this->siteLocator->locateLiteral($fixtureWs, 'src/EventSubscriber/NoteAlertSubscriber.php', "\$this->urlGenerator->generate('topic_view'");
+        $urlFragSite = $this->siteLocator->locateLiteral($fixtureWs, 'src/EventSubscriber/NoteAlertSubscriber.php', "'note_'");
+        $xliffUnitSite = $this->siteLocator->locateLiteral($fixtureWs, 'translations/messages+intl-icu.en.xlf', 'alert.note_published.body', '<trans-unit id="alert.note_published.body">');
+        $xliffLinkSite = $this->siteLocator->locateLiteral($fixtureWs, 'translations/messages+intl-icu.en.xlf', '{link}');
+        $noteAnchorSite = $this->siteLocator->locateLiteral($fixtureWs, 'templates/topic/view.html.twig', 'note_', '<a name="note_{{ note.id }}"></a>');
+        $lookalikeSite = $this->siteLocator->locateLiteral($fixtureWs, 'templates/topic/view.html.twig', 'tag_', '<a name="tag_{{ tag.id }}"></a>');
+
+        $demoBin = rtrim($demoDir, '/') . '/vendor/bin/symantics';
+        $call = $this->cli->explainBySite(
+            workspaceDir: $fixtureWs,
+            file: 'templates/topic/view.html.twig',
+            line: $noteAnchorSite['line'],
+            binaryOverride: $demoBin,
+        );
+        if ($call['exitCode'] !== 0) {
+            throw new AssertionFailure($assertionPrefix . '.generalized_renamed_fragment_exit', 0, $call['exitCode'], 'Generalized renamed-prefix explain must exit 0');
+        }
+        $explain = $call['json'];
+        $this->schemaValidator->assertExplainEnvelope($explain, $assertionPrefix . '.generalized_renamed_fragment_schema');
+
+        $this->assertNotificationChainExplained(
+            explain: $explain,
+            expectedNodes: [
+                'event_dispatch' => ['file' => 'src/Controller/TopicController.php', 'min' => $dispatchSite['line'], 'max' => $dispatchSite['line']],
+                'subscriber' => ['file' => 'src/EventSubscriber/NoteAlertSubscriber.php', 'min' => $subMapSite['line'], 'max' => $subHandlerSite['line']],
+                'url_fragment' => ['file' => 'src/EventSubscriber/NoteAlertSubscriber.php', 'min' => $urlGenSite['line'], 'max' => $urlFragSite['line']],
+                'translation' => ['file' => 'translations/messages+intl-icu.en.xlf', 'min' => $xliffUnitSite['line'], 'max' => $xliffLinkSite['line']],
+                'post_route' => ['file' => 'src/Controller/TopicController.php', 'min' => $routeSite['line'], 'max' => $routeSite['line']],
+                'twig_anchor' => ['file' => 'templates/topic/view.html.twig', 'min' => $noteAnchorSite['line'], 'max' => $noteAnchorSite['line']],
+            ],
+            expectedPrefix: 'note_',
+            assertionPrefix: $assertionPrefix . '.generalized',
+        );
+
+        // Unrelated lookalike tag_{{ tag.id }} must NOT appear as part of the note_ flow.
+        $sites = $this->collectAllExplainSites($explain);
+        if ($this->explainSitesContainRange($sites, 'templates/topic/view.html.twig', $lookalikeSite['line'], $lookalikeSite['line'])) {
+            throw new AssertionFailure(
+                $assertionPrefix . '.generalized_excludes_lookalike_anchor',
+                'unrelated tag_{{ tag.id }} excluded from note_ chain',
+                $sites,
+                'Unrelated lookalike anchor tag_{{ tag.id }} must not be linked into note_ notification flow',
+            );
+        }
+
+        // Verify buffer mutation note_ -> memo_ produces fragment.mismatch on the generalized fixture.
+        $mutatedTwig = str_replace('<a name="note_{{ note.id }}"></a>', '<a name="memo_{{ note.id }}"></a>', (string) file_get_contents($fixtureWs . '/templates/topic/view.html.twig'));
+        $mismatchCall = $this->cli->explainBySite(
+            workspaceDir: $fixtureWs,
+            file: 'templates/topic/view.html.twig',
+            line: $noteAnchorSite['line'],
+            buffers: ['templates/topic/view.html.twig' => $mutatedTwig],
+            binaryOverride: $demoBin,
+        );
+        $mismatchFinding = $this->findExplainFindingByCode($mismatchCall['json']['findings'] ?? [], 'fragment.mismatch');
+        $prod = $mismatchFinding !== null ? $this->extractFindingEndpoint($mismatchFinding, 'producer') : null;
+        $dest = $mismatchFinding !== null ? $this->extractFindingEndpoint($mismatchFinding, 'destination') : null;
+        if ($mismatchFinding === null || ($prod['prefix'] ?? null) !== 'note_' || ($dest['prefix'] ?? null) !== 'memo_') {
+            throw new AssertionFailure(
+                $assertionPrefix . '.generalized_renamed_fragment_mismatch',
+                ['code' => 'fragment.mismatch', 'producer.prefix' => 'note_', 'destination.prefix' => 'memo_'],
+                $mismatchCall['json'],
+                'Generalized renamed-prefix fixture must report fragment.mismatch for note_ vs memo_',
+            );
+        }
+    }
+
+    private function assertRenamedSearchFixtureExplained(string $demoDir, string $assertionPrefix): void
+    {
+        $fixtureSrc = $this->repoRoot . '/tests/fixtures/sym14-renamed-search';
+        $fixtureWs = $this->workspaces->createTempDir('symantics-sym14-gen-');
+        $this->workspaces->copyTree($fixtureSrc, $fixtureWs);
+
+        $twigModel = $this->siteLocator->locateLiteral($fixtureWs, 'templates/components/CatalogSearch.html.twig', 'data-model="term"');
+        $propAttr = $this->siteLocator->locateLiteral($fixtureWs, 'src/Twig/Components/CatalogSearch.php', '#[LiveProp(writable: true)]');
+        $propDecl = $this->siteLocator->locateLiteral($fixtureWs, 'src/Twig/Components/CatalogSearch.php', 'public string $term');
+        $getterDef = $this->siteLocator->locateLiteral($fixtureWs, 'src/Twig/Components/CatalogSearch.php', 'public function getItems()');
+        $getterCall = $this->siteLocator->locateLiteral($fixtureWs, 'src/Twig/Components/CatalogSearch.php', 'findMatching($this->term)');
+        $filterLine = $this->siteLocator->locateLiteral($fixtureWs, 'src/Repository/ItemRepository.php', '4 <= $word->length()');
+
+        $demoBin = rtrim($demoDir, '/') . '/vendor/bin/symantics';
+        $call = $this->cli->explainBySite(
+            workspaceDir: $fixtureWs,
+            file: 'templates/components/CatalogSearch.html.twig',
+            line: $twigModel['line'],
+            binaryOverride: $demoBin,
+        );
+        if ($call['exitCode'] !== 0) {
+            throw new AssertionFailure($assertionPrefix . '.generalized_search_exit', 0, $call['exitCode'], 'Generalized renamed search fixture explain must exit 0');
+        }
+        $explain = $call['json'];
+        $this->schemaValidator->assertExplainEnvelope($explain, $assertionPrefix . '.generalized_search_schema');
+
+        $this->assertLiveSearchChainExplained(
+            explain: $explain,
+            expectedNodes: [
+                'twig_input' => ['file' => 'templates/components/CatalogSearch.html.twig', 'min' => $twigModel['line'], 'max' => $twigModel['line']],
+                'live_prop' => ['file' => 'src/Twig/Components/CatalogSearch.php', 'min' => $propAttr['line'], 'max' => $propDecl['line']],
+                'getter' => ['file' => 'src/Twig/Components/CatalogSearch.php', 'min' => $getterDef['line'], 'max' => $getterCall['line']],
+                'repository_filter' => ['file' => 'src/Repository/ItemRepository.php', 'min' => $filterLine['line'], 'max' => $filterLine['line']],
+            ],
+            assertionPrefix: $assertionPrefix . '.generalized_search',
+        );
+
+        $this->assertSearchMinTermLengthFinding(
+            explain: $explain,
+            expectedMin: 4,
+            expectedFile: 'src/Repository/ItemRepository.php',
+            expectedLine: $filterLine['line'],
+            assertionPrefix: $assertionPrefix . '.generalized_search',
+        );
+    }
+
+    /**
+     * @param array<string, mixed> $explain
+     * @return list<array{file: string, line: int}>
+     */
+    private function collectAllExplainSites(array $explain): array
+    {
+        $sites = [];
+        $walk = static function (mixed $node) use (&$walk, &$sites): void {
+            if (!is_array($node)) {
+                return;
+            }
+            if (is_string($node['file'] ?? null) && is_int($node['line'] ?? null)) {
+                $sites[] = [
+                    'file' => self::normalizeRelPath($node['file']),
+                    'line' => $node['line'],
+                ];
+            }
+            foreach ($node as $child) {
+                if (is_array($child)) {
+                    $walk($child);
+                }
+            }
+        };
+
+        $walk($explain['paths'] ?? []);
+        $walk($explain['affected_sites'] ?? []);
+        $walk($explain['findings'] ?? []);
+
+        return $sites;
+    }
+
+    /**
+     * @param list<array{file: string, line: int}> $sites
+     */
+    private function explainSitesContainRange(array $sites, string $file, int $minLine, int $maxLine): bool
+    {
+        $target = self::normalizeRelPath($file);
+        foreach ($sites as $site) {
+            if ($site['file'] === $target && $site['line'] >= $minLine && $site['line'] <= $maxLine) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param mixed $findings
+     * @return array<string, mixed>|null
+     */
+    private function findExplainFindingByCode(mixed $findings, string $code): ?array
+    {
+        if (!is_array($findings)) {
+            return null;
+        }
+        foreach ($findings as $finding) {
+            if (is_array($finding) && (($finding['code'] ?? null) === $code || ($finding['kind'] ?? null) === $code)) {
+                /** @var array<string, mixed> $finding */
+                return $finding;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param array<string, mixed> $finding
+     * @return array<string, mixed>|null
+     */
+    private function extractFindingEndpoint(array $finding, string $key): ?array
+    {
+        $raw = $finding[$key] ?? (is_array($finding['details'] ?? null) ? ($finding['details'][$key] ?? null) : null);
+        if (!is_array($raw)) {
+            return null;
+        }
+
+        /** @var array<string, mixed> $raw */
+        return $raw;
+    }
+
+    /**
+     * @param array<string, mixed> $finding
+     */
+    private function extractFindingFile(array $finding): ?string
+    {
+        $details = is_array($finding['details'] ?? null) ? $finding['details'] : [];
+        $site = is_array($finding['site'] ?? null) ? $finding['site'] : [];
+        $detailSite = is_array($details['site'] ?? null) ? $details['site'] : [];
+
+        foreach ([$finding['file'] ?? null, $site['file'] ?? null, $details['file'] ?? null, $detailSite['file'] ?? null] as $candidate) {
+            if (is_string($candidate) && $candidate !== '') {
+                return self::normalizeRelPath($candidate);
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param array<string, mixed> $finding
+     */
+    private function extractFindingLine(array $finding): ?int
+    {
+        $details = is_array($finding['details'] ?? null) ? $finding['details'] : [];
+        $site = is_array($finding['site'] ?? null) ? $finding['site'] : [];
+        $detailSite = is_array($details['site'] ?? null) ? $details['site'] : [];
+
+        foreach ([$finding['line'] ?? null, $site['line'] ?? null, $details['line'] ?? null, $detailSite['line'] ?? null] as $candidate) {
+            if (is_int($candidate)) {
+                return $candidate;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param array<string, mixed> $explain
+     */
+    private function explainContainsSourceRegistration(array $explain): bool
+    {
+        $found = false;
+        $walk = static function (mixed $node) use (&$walk, &$found): void {
+            if ($found || !is_array($node)) {
+                return;
+            }
+            if (($node['registration'] ?? null) === 'source'
+                || ($node['provenance'] ?? null) === 'static_source'
+            ) {
+                $found = true;
+
+                return;
+            }
+            foreach ($node as $child) {
+                if (is_array($child)) {
+                    $walk($child);
+                }
+            }
+        };
+        $walk($explain['paths'] ?? []);
+        $walk($explain['findings'] ?? []);
+
+        return $found;
+    }
+
+    /**
+     * @param array<string, mixed> $explain
+     */
+    private function explainContainsObservedExecution(array $explain): bool
+    {
+        $found = false;
+        $walk = static function (mixed $node) use (&$walk, &$found): void {
+            if ($found || !is_array($node)) {
+                return;
+            }
+            if (($node['observed_execution'] ?? null) === true
+                || ($node['provenance'] ?? null) === 'runtime_observation'
+            ) {
+                $found = true;
+
+                return;
+            }
+            foreach ($node as $child) {
+                if (is_array($child)) {
+                    $walk($child);
+                }
+            }
+        };
+        $walk($explain['paths'] ?? []);
+        $walk($explain['findings'] ?? []);
+
+        return $found;
+    }
+
+    private static function normalizeRelPath(string $path): string
+    {
+        return ltrim(str_replace('\\', '/', trim($path)), './');
+    }
 
     private function ensureSymanticsArtifactsRepo(): string
     {

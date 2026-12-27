@@ -200,6 +200,54 @@ final class CliDriver
     }
 
     /**
+     * @param array<string, mixed>|null $observation
+     * @param array<string, string>|null $buffers
+     * @param array<string, mixed> $extraPayload
+     * @return array{exitCode: int, stdout: string, stderr: string, json: array<string, mixed>}
+     */
+    public function explainBySite(
+        string $workspaceDir,
+        string $file,
+        int $line,
+        ?int $byte = null,
+        ?string $expectedSnapshot = null,
+        ?array $observation = null,
+        ?array $buffers = null,
+        ?string $binaryOverride = null,
+        array $extraPayload = [],
+    ): array {
+        $projectRootArg = $binaryOverride !== null ? $workspaceDir : '.';
+        $args = [
+            'explain',
+            '--project-root=' . $projectRootArg,
+            '--file=' . $file,
+            '--line=' . $line,
+            '--format=json',
+        ];
+        if ($byte !== null) {
+            $args[] = '--byte=' . $byte;
+        }
+        if ($expectedSnapshot !== null) {
+            $args[] = '--expected-snapshot=' . $expectedSnapshot;
+        }
+
+        $stdin = null;
+        if ($observation !== null || $buffers !== null || $extraPayload !== []) {
+            $payload = $extraPayload;
+            if ($observation !== null) {
+                $payload['observation'] = $observation;
+            }
+            if ($buffers !== null) {
+                $payload['buffers'] = $buffers === [] ? new \stdClass() : $buffers;
+            }
+            $args[] = '--stdin-json';
+            $stdin = json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        }
+
+        return $this->runJson($workspaceDir, $args, $stdin, $binaryOverride);
+    }
+
+    /**
      * @param list<string> $args
      * @return array{exitCode: int, stdout: string, stderr: string, json: array<string, mixed>}
      */
