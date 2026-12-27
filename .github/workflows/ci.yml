@@ -72,13 +72,13 @@ jobs:
 
       - name: Expand plan, validate boundaries, and build package distributions
         run: |
-          mkdir -p .ci-plan .ci-artifacts
+          mkdir -p out/ci-plan out/ci-artifacts
           docker run --rm \
             -e HOST_UID="$(id -u)" \
             -e HOST_GID="$(id -g)" \
             -v "${GITHUB_WORKSPACE}:/workspace" \
-            -v "${GITHUB_WORKSPACE}/.ci-plan:/opt/symantics-plan" \
-            -v "${GITHUB_WORKSPACE}/.ci-artifacts:/opt/symantics-artifacts" \
+            -v "${GITHUB_WORKSPACE}/out/ci-plan:/opt/symantics-plan" \
+            -v "${GITHUB_WORKSPACE}/out/ci-artifacts:/opt/symantics-artifacts" \
             symantics-php-8.5:trixie \
             bash -euo pipefail -c '
               trap "chown -R \"${HOST_UID}:${HOST_GID}\" /opt/symantics-plan /opt/symantics-artifacts 2>/dev/null || true" EXIT
@@ -97,7 +97,7 @@ jobs:
         id: meta
         run: |
           CANDIDATE_SHA="$(git rev-parse HEAD)"
-          PLANNED_COUNT="$(python3 -c 'import json; print(json.load(open(".ci-plan/plan.json"))["execution_count"])')"
+          PLANNED_COUNT="$(python3 -c 'import json; print(json.load(open("out/ci-plan/plan.json"))["execution_count"])')"
           echo "candidate_sha=${CANDIDATE_SHA}" >> "${GITHUB_OUTPUT}"
           echo "planned_count=${PLANNED_COUNT}" >> "${GITHUB_OUTPUT}"
           echo "Candidate SHA: ${CANDIDATE_SHA} (${PLANNED_COUNT} planned executions)"
@@ -106,7 +106,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: symantics-plan
-          path: .ci-plan/
+          path: out/ci-plan/
           retention-days: 14
           if-no-files-found: error
 
@@ -114,7 +114,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: symantics-artifacts
-          path: .ci-artifacts/
+          path: out/ci-artifacts/
           retention-days: 14
           if-no-files-found: error
 
@@ -220,7 +220,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: symantics-artifacts
-          path: .ci-artifacts
+          path: out/ci-artifacts
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -259,14 +259,14 @@ jobs:
 
       - name: Run install driver scenarios
         run: |
-          mkdir -p .ci-receipts /tmp/composer-cache /tmp/symantics-skeleton-cache
+          mkdir -p out/ci-receipts /tmp/composer-cache /tmp/symantics-skeleton-cache
           docker run --rm \
             -e HOST_UID="$(id -u)" \
             -e HOST_GID="$(id -g)" \
             -e COMPOSER_CACHE_DIR=/tmp/composer-cache \
             -v "${GITHUB_WORKSPACE}:/workspace" \
-            -v "${GITHUB_WORKSPACE}/.ci-artifacts:/opt/symantics-artifacts:ro" \
-            -v "${GITHUB_WORKSPACE}/.ci-receipts:/opt/symantics-receipts" \
+            -v "${GITHUB_WORKSPACE}/out/ci-artifacts:/opt/symantics-artifacts:ro" \
+            -v "${GITHUB_WORKSPACE}/out/ci-receipts:/opt/symantics-receipts" \
             -v /tmp/composer-cache:/tmp/composer-cache \
             -v /tmp/symantics-skeleton-cache:/tmp/symantics-skeleton-cache \
             symantics-php-8.5:trixie \
@@ -285,7 +285,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: receipts-install
-          path: .ci-receipts/
+          path: out/ci-receipts/
           retention-days: 14
           if-no-files-found: warn
 
@@ -302,7 +302,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: symantics-artifacts
-          path: .ci-artifacts
+          path: out/ci-artifacts
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -341,14 +341,14 @@ jobs:
 
       - name: Run CLI, LSP, and Mate driver suites
         run: |
-          mkdir -p .ci-receipts /tmp/composer-cache /tmp/symantics-skeleton-cache
+          mkdir -p out/ci-receipts /tmp/composer-cache /tmp/symantics-skeleton-cache
           docker run --rm \
             -e HOST_UID="$(id -u)" \
             -e HOST_GID="$(id -g)" \
             -e COMPOSER_CACHE_DIR=/tmp/composer-cache \
             -v "${GITHUB_WORKSPACE}:/workspace" \
-            -v "${GITHUB_WORKSPACE}/.ci-artifacts:/opt/symantics-artifacts:ro" \
-            -v "${GITHUB_WORKSPACE}/.ci-receipts:/opt/symantics-receipts" \
+            -v "${GITHUB_WORKSPACE}/out/ci-artifacts:/opt/symantics-artifacts:ro" \
+            -v "${GITHUB_WORKSPACE}/out/ci-receipts:/opt/symantics-receipts" \
             -v /tmp/composer-cache:/tmp/composer-cache \
             -v /tmp/symantics-skeleton-cache:/tmp/symantics-skeleton-cache \
             symantics-php-8.5:trixie \
@@ -371,7 +371,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: receipts-clients-cli-lsp-mate
-          path: .ci-receipts/
+          path: out/ci-receipts/
           retention-days: 14
           if-no-files-found: warn
 
@@ -388,7 +388,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: symantics-artifacts
-          path: .ci-artifacts
+          path: out/ci-artifacts
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -454,15 +454,15 @@ jobs:
 
       - name: Run Serena MCP driver scenarios
         run: |
-          mkdir -p .ci-receipts /tmp/composer-cache /tmp/symantics-skeleton-cache
+          mkdir -p out/ci-receipts /tmp/composer-cache /tmp/symantics-skeleton-cache
           docker run --rm \
             -e HOST_UID="$(id -u)" \
             -e HOST_GID="$(id -g)" \
             -e COMPOSER_CACHE_DIR=/tmp/composer-cache \
             -e SYMANTICS_SERENA_PYTHON=/opt/serena-env/bin/python \
             -v "${GITHUB_WORKSPACE}:/workspace" \
-            -v "${GITHUB_WORKSPACE}/.ci-artifacts:/opt/symantics-artifacts:ro" \
-            -v "${GITHUB_WORKSPACE}/.ci-receipts:/opt/symantics-receipts" \
+            -v "${GITHUB_WORKSPACE}/out/ci-artifacts:/opt/symantics-artifacts:ro" \
+            -v "${GITHUB_WORKSPACE}/out/ci-receipts:/opt/symantics-receipts" \
             -v /tmp/composer-cache:/tmp/composer-cache \
             -v /tmp/symantics-skeleton-cache:/tmp/symantics-skeleton-cache \
             symantics-serena:trixie \
@@ -481,7 +481,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: receipts-clients-serena
-          path: .ci-receipts/
+          path: out/ci-receipts/
           retention-days: 14
           if-no-files-found: warn
 
@@ -498,7 +498,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: symantics-artifacts
-          path: .ci-artifacts
+          path: out/ci-artifacts
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -552,15 +552,15 @@ jobs:
 
       - name: Run runtime and mail driver scenarios
         run: |
-          mkdir -p .ci-receipts /tmp/composer-cache /tmp/symantics-skeleton-cache /tmp/symantics-baselines
+          mkdir -p out/ci-receipts /tmp/composer-cache /tmp/symantics-skeleton-cache /tmp/symantics-baselines
           docker run --rm \
             -e HOST_UID="$(id -u)" \
             -e HOST_GID="$(id -g)" \
             -e COMPOSER_CACHE_DIR=/tmp/composer-cache \
             -e SYMANTICS_DEMO_BASELINE=/tmp/symantics-baselines/symfony-demo-ready \
             -v "${GITHUB_WORKSPACE}:/workspace" \
-            -v "${GITHUB_WORKSPACE}/.ci-artifacts:/opt/symantics-artifacts:ro" \
-            -v "${GITHUB_WORKSPACE}/.ci-receipts:/opt/symantics-receipts" \
+            -v "${GITHUB_WORKSPACE}/out/ci-artifacts:/opt/symantics-artifacts:ro" \
+            -v "${GITHUB_WORKSPACE}/out/ci-receipts:/opt/symantics-receipts" \
             -v /tmp/composer-cache:/tmp/composer-cache \
             -v /tmp/symantics-skeleton-cache:/tmp/symantics-skeleton-cache \
             -v /tmp/symantics-baselines:/tmp/symantics-baselines \
@@ -584,7 +584,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: receipts-framework-runtime-mail
-          path: .ci-receipts/
+          path: out/ci-receipts/
           retention-days: 14
           if-no-files-found: warn
 
@@ -601,7 +601,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: symantics-artifacts
-          path: .ci-artifacts
+          path: out/ci-artifacts
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -672,7 +672,7 @@ jobs:
 
       - name: Run browser driver scenarios
         run: |
-          mkdir -p .ci-receipts /tmp/composer-cache /tmp/npm-cache /tmp/symantics-baselines
+          mkdir -p out/ci-receipts /tmp/composer-cache /tmp/npm-cache /tmp/symantics-baselines
           docker run --rm \
             --shm-size=1g \
             -e HOST_UID="$(id -u)" \
@@ -681,8 +681,8 @@ jobs:
             -e npm_config_cache=/tmp/npm-cache \
             -e SYMANTICS_DEMO_BASELINE=/tmp/symantics-baselines/symfony-demo-ready \
             -v "${GITHUB_WORKSPACE}:/workspace" \
-            -v "${GITHUB_WORKSPACE}/.ci-artifacts:/opt/symantics-artifacts:ro" \
-            -v "${GITHUB_WORKSPACE}/.ci-receipts:/opt/symantics-receipts" \
+            -v "${GITHUB_WORKSPACE}/out/ci-artifacts:/opt/symantics-artifacts:ro" \
+            -v "${GITHUB_WORKSPACE}/out/ci-receipts:/opt/symantics-receipts" \
             -v /tmp/composer-cache:/tmp/composer-cache \
             -v /tmp/npm-cache:/tmp/npm-cache \
             -v /tmp/symantics-baselines:/tmp/symantics-baselines \
@@ -703,7 +703,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: receipts-browser
-          path: .ci-receipts/
+          path: out/ci-receipts/
           retention-days: 14
           if-no-files-found: warn
 
@@ -720,7 +720,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: symantics-artifacts
-          path: .ci-artifacts
+          path: out/ci-artifacts
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -757,14 +757,14 @@ jobs:
 
       - name: Run search retrieval benchmark scenario
         run: |
-          mkdir -p .ci-receipts /tmp/composer-cache
+          mkdir -p out/ci-receipts /tmp/composer-cache
           docker run --rm \
             -e HOST_UID="$(id -u)" \
             -e HOST_GID="$(id -g)" \
             -e COMPOSER_CACHE_DIR=/tmp/composer-cache \
             -v "${GITHUB_WORKSPACE}:/workspace" \
-            -v "${GITHUB_WORKSPACE}/.ci-artifacts:/opt/symantics-artifacts:ro" \
-            -v "${GITHUB_WORKSPACE}/.ci-receipts:/opt/symantics-receipts" \
+            -v "${GITHUB_WORKSPACE}/out/ci-artifacts:/opt/symantics-artifacts:ro" \
+            -v "${GITHUB_WORKSPACE}/out/ci-receipts:/opt/symantics-receipts" \
             -v /tmp/composer-cache:/tmp/composer-cache \
             symantics-php-8.5:trixie \
             bash -euo pipefail -c '
@@ -783,7 +783,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: receipts-search
-          path: .ci-receipts/
+          path: out/ci-receipts/
           retention-days: 14
           if-no-files-found: warn
 
@@ -800,7 +800,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: symantics-artifacts
-          path: .ci-artifacts
+          path: out/ci-artifacts
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -865,7 +865,7 @@ jobs:
 
       - name: Run CUE + AnTT proof scenario
         run: |
-          mkdir -p .ci-receipts /tmp/composer-cache
+          mkdir -p out/ci-receipts /tmp/composer-cache
           docker run --rm \
             -e HOST_UID="$(id -u)" \
             -e HOST_GID="$(id -g)" \
@@ -875,8 +875,8 @@ jobs:
             -e ANTT_CORE_BIN=/opt/proof-toolchain/bin/antt-core \
             -e ANTT_STDLIB=/opt/proof-toolchain/lib \
             -v "${GITHUB_WORKSPACE}:/workspace" \
-            -v "${GITHUB_WORKSPACE}/.ci-artifacts:/opt/symantics-artifacts:ro" \
-            -v "${GITHUB_WORKSPACE}/.ci-receipts:/opt/symantics-receipts" \
+            -v "${GITHUB_WORKSPACE}/out/ci-artifacts:/opt/symantics-artifacts:ro" \
+            -v "${GITHUB_WORKSPACE}/out/ci-receipts:/opt/symantics-receipts" \
             -v /tmp/symantics-proof-toolchain:/opt/proof-toolchain:ro \
             -v /tmp/composer-cache:/tmp/composer-cache \
             symantics-php-8.5:trixie \
@@ -895,7 +895,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: receipts-proof
-          path: .ci-receipts/
+          path: out/ci-receipts/
           retention-days: 14
           if-no-files-found: warn
 
@@ -912,7 +912,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: symantics-artifacts
-          path: .ci-artifacts
+          path: out/ci-artifacts
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -957,16 +957,16 @@ jobs:
 
       - name: Run SYM-18 audit challenge and controlled fault calibration
         run: |
-          mkdir -p .ci-receipts .ci-faults /tmp/composer-cache /tmp/symantics-skeleton-cache /tmp/symantics-baselines
+          mkdir -p out/ci-receipts out/ci-faults /tmp/composer-cache /tmp/symantics-skeleton-cache /tmp/symantics-baselines
           docker run --rm \
             -e HOST_UID="$(id -u)" \
             -e HOST_GID="$(id -g)" \
             -e COMPOSER_CACHE_DIR=/tmp/composer-cache \
             -e SYMANTICS_DEMO_BASELINE=/tmp/symantics-baselines/symfony-demo-ready \
             -v "${GITHUB_WORKSPACE}:/workspace" \
-            -v "${GITHUB_WORKSPACE}/.ci-artifacts:/opt/symantics-artifacts:ro" \
-            -v "${GITHUB_WORKSPACE}/.ci-receipts:/opt/symantics-receipts" \
-            -v "${GITHUB_WORKSPACE}/.ci-faults:/opt/symantics-faults" \
+            -v "${GITHUB_WORKSPACE}/out/ci-artifacts:/opt/symantics-artifacts:ro" \
+            -v "${GITHUB_WORKSPACE}/out/ci-receipts:/opt/symantics-receipts" \
+            -v "${GITHUB_WORKSPACE}/out/ci-faults:/opt/symantics-faults" \
             -v /tmp/composer-cache:/tmp/composer-cache \
             -v /tmp/symantics-skeleton-cache:/tmp/symantics-skeleton-cache \
             -v /tmp/symantics-baselines:/tmp/symantics-baselines \
@@ -990,7 +990,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: receipts-audit
-          path: .ci-receipts/
+          path: out/ci-receipts/
           retention-days: 14
           if-no-files-found: warn
 
@@ -999,7 +999,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fault-calibration-report
-          path: .ci-faults/
+          path: out/ci-faults/
           retention-days: 14
           if-no-files-found: warn
 
@@ -1028,14 +1028,14 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: symantics-plan
-          path: .ci-verify/plan
+          path: out/ci-verify/plan
 
       - name: Download all raw execution receipts (preserving job isolation)
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: receipts-*
-          path: .ci-verify/receipts
+          path: out/ci-verify/receipts
           merge-multiple: false
 
       - name: Download fault calibration report
@@ -1043,7 +1043,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: fault-calibration-report
-          path: .ci-verify/fault
+          path: out/ci-verify/fault
 
       - name: Reconcile all mandatory jobs, receipts, and fault calibration
         env:
@@ -1061,7 +1061,7 @@ jobs:
           import sys
           from pathlib import Path
 
-          verify_dir = Path(".ci-verify")
+          verify_dir = Path("out/ci-verify")
           plan_path = verify_dir / "plan" / "plan.json"
           manifest_path = verify_dir / "plan" / "manifest.json"
           receipts_dir = verify_dir / "receipts"
@@ -1229,6 +1229,6 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: symantics-verdict
-          path: .ci-verify/verdict.json
+          path: out/ci-verify/verdict.json
           retention-days: 30
           if-no-files-found: warn
