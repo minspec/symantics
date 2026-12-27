@@ -8,7 +8,8 @@
         "minspec/symantics-attributes": "^0.1",
         "nikic/php-parser": "^5.8",
         "symfony/config": "^8.2",
-        "symfony/console": "^8.2"
+        "symfony/console": "^8.2",
+        "symfony/yaml": "^8.2"
     },
     "suggest": {
         "twig/twig": "Enable Twig template route, fragment and Live Component extraction"
